@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -81,6 +82,10 @@ struct AppConfig {
   std::string sessionPath;  // non-empty: persist/resume one explicit file (legacy --session)
   std::string sessionDir;   // non-empty: multi-session dir; files named <dir>/<id>.json
   std::string pluginsDir;   // non-empty: load plugin executables from this dir
+  // Plugin sources managed by /plugin (and the settings UI): a local dir or
+  // "git:<url>" (cloned once into defaultManagedPluginsDir()). Loaded in
+  // addition to pluginsDir; persisted as the settings "plugins" array.
+  std::vector<std::string> plugins;
   std::vector<McpConfig> mcpServers;  // MCP stdio servers (tools prefixed "<name>_")
   std::vector<ProviderConfig> providers;  // named API endpoints (see groups)
   std::vector<ModelGroup> groups;         // model groups bound to a provider
@@ -182,7 +187,24 @@ class App {
   void drawModal();  // topmost layer: confirm dialog, else provider popup
   void renderUsage();
   void printHelp(bool firstRun);  // first-run guide / /help listing
-  void printWelcome();            // logo card on an empty screen
+  void printWelcome();            // legacy card (kept for callers/tests)
+  // opencode-style layout: the prompt card + footer pinned to the bottom, the
+  // transcript above it. The home variant centers a 75-column prompt and
+  // draws the logo above it.
+  struct PromptLayout {
+    bool compact = false;
+    bool home = false;
+    int x = 0, w = 0;
+    int inpRows = 1;
+    int padTop = 0, inputLast = 0;
+    int metaY = -1, capY = -1, footerY = -1;
+    int convoH = 1;
+  };
+  PromptLayout promptLayout() const;
+  void drawHomeLogo(int x, int w, int lastY);
+  void appendUserCard(std::string const& text);
+  std::string cwdLabel() const;
+  std::string providerLabel() const;
   // Command palette (Ctrl+P) + "/" suggest list over the input line.
   void openCommandPalette();
   void renderCommandPalette();
@@ -242,6 +264,13 @@ class App {
   void applyActiveWorkspace();          // chdir into the active root
   std::string workspaceNote() const;    // system-prompt suffix when guarded
   void runWsCommand(std::string const& rest);  // /ws list|use|add|rm
+  // /plugin list|add DIR|git:URL|remove N|reload. Loads/unloads the plugin
+  // sources from cfg_.plugins (+ the legacy --plugins dir), keeping the
+  // registry in sync (added tools removed, overrides reverted).
+  void runPluginCommand(std::string const& rest);
+  void loadPlugins();                              // (re)load every source
+  void loadOnePluginSource(std::string const& src, std::string const& label);
+  void unloadAllPlugins();                         // revert overrides + drop tools
   // Tool gating (P4): always-advertised core tools + any tool actually used
   // this session, so the request body shrinks as the conversation grows.
   std::vector<std::string> makeToolSubset() const;
@@ -263,6 +292,10 @@ class App {
   ToolRegistry tools_;
   Client client_;
   std::vector<std::unique_ptr<PluginProcess>> plugins_;
+  // Per plugins_ index: tool names added / builtins overridden by that
+  // process (mirrors loadPluginDir's LoadedPluginInfo) for unload/reload.
+  std::vector<std::vector<std::string>> pluginAdded_;
+  std::vector<std::vector<std::string>> pluginOverrides_;
   std::vector<std::unique_ptr<PluginProcess>> mcp_;
   std::vector<std::string> builtinNames_;  // tools registered before plugins/MCP
   std::vector<std::string> modelList_;  // last `/model` fetch, for /model <N>
@@ -335,6 +368,9 @@ class App {
   std::vector<Message> messages_;
   std::mutex msgsMutex_;
   std::atomic<bool> busy_{false};
+  // Set by the UI (Esc / Ctrl+C / serve "cancel"); chat() polls it between
+  // reads and aborts the transfer with -3 instead of draining the response.
+  std::shared_ptr<std::atomic<bool>> cancelFlag_;
   std::thread worker_;
   std::mutex qmutex_;
   std::vector<StreamEvent> events_;

@@ -26,13 +26,20 @@ namespace {
 struct Theme {
   tui::Color green, gold, blue, purple, red;
   tui::Color barBg, barFg, headBg;
+  // Flat surface stack copied from opencode: base canvas, raised cards, the
+  // slightly deeper prompt card, plus the rail/text colors used by the
+  // opencode tui. Legacy themes fill these from their palette so the new
+  // layout still looks native there.
+  tui::Color bgBase, bgRaised, bgPrompt, border, agent, textBase, textMuted;
   tui::Style user, assistant, reasoning, tool, toolResult, error;
   tui::Style header, headerDim, prompt, inputText, cursor, dim, rule;
   tui::Style barBase, barAccent, barBusy;
+  tui::Style card, cardDim, promptCard, promptDim, railCard, railPrompt, railBase;
   tui::MdTheme md;
 };
 
 Theme g_theme;
+}  // namespace
 
 // ---- headless NDJSON (--serve) --------------------------------------------
 // One JSON document per line on stdout; the desktop frontend and scripts read
@@ -54,6 +61,7 @@ mini::Value serveEvent(char const* type) {
   o.set("type", mini::Value::makeString(type));
   return o;
 }
+namespace {
 
 namespace {
 
@@ -141,6 +149,132 @@ Theme buildThemeFromPalette(TPalette const& p) {
   t.md.strike = tui::Style::plain().fg(p.fgDim).attr(tui::AttrItalic, true);
   t.md.math = tui::Style::plain().fg(p.purple).attr(tui::AttrItalic, true);
   t.md.mathBlock = tui::Style::plain().fg(p.purple).attr(tui::AttrItalic, true);
+  t.bgBase = p.bg;
+  t.bgRaised = p.headBg;
+  t.bgPrompt = p.headBg;
+  t.border = p.rule;
+  t.agent = p.blue;
+  t.textBase = p.fg;
+  t.textMuted = p.fgDim;
+  t.card = tui::Style::plain().fg(p.fg).bg(p.headBg);
+  t.cardDim = tui::Style::plain().fg(p.fgDim).bg(p.headBg);
+  t.promptCard = t.card;
+  t.promptDim = t.cardDim;
+  t.railCard = tui::Style::plain().fg(p.blue).bg(p.headBg).attr(tui::AttrBold, true);
+  t.railPrompt = t.railCard;
+  t.railBase = tui::Style::plain().fg(p.blue);
+  return t;
+}
+
+// The opencode default theme ("opencode" v2), transcribed from
+// packages/tui/src/theme/assets/v2/opencode.json. Dark and light are two
+// complete palettes, not inverses; the surface stack is flat and borderless,
+// with the "┃" rail as the only structure.
+Theme buildOpencodeTheme(bool light, ThemeOverride const* ov) {
+  auto C = [](int r, int g, int b) { return tui::Color::rgb((uint8_t)r, (uint8_t)g, (uint8_t)b); };
+  auto O = [&](tui::Color base, unsigned const rgb[3]) {
+    return (ov && ov->active) ? C((int)rgb[0], (int)rgb[1], (int)rgb[2]) : base;
+  };
+  Theme t;
+  // hue.neutral / hue.*.200 from the theme JSON.
+  tui::Color bgBase = light ? C(255, 255, 255) : C(10, 10, 10);
+  // opencode: raised #141414 / #fafafa, prompt #0f0f0f / #f5f5f5. With 5 bits
+  // per channel, 0x0f/0x0a both round to 0x08 and 0xfa/0xff both round to 0xff,
+  // which would erase the card backgrounds. Step to the nearest tone that
+  // survives quantization: #141414 on dark (0x10) and #f5f5f5 on light (0xf7).
+  tui::Color bgRaised = light ? C(245, 245, 245) : C(20, 20, 20);
+  tui::Color bgPrompt = light ? C(245, 245, 245) : bgRaised;
+  tui::Color textBase = light ? C(26, 26, 26) : C(238, 238, 238);
+  tui::Color textMuted = light ? C(138, 138, 138) : C(128, 128, 128);
+  tui::Color border = light ? C(184, 184, 184) : C(72, 72, 72);
+  tui::Color blue = light ? C(59, 125, 216) : C(92, 156, 245);
+  tui::Color purple = light ? C(123, 91, 182) : C(157, 124, 216);
+  tui::Color orange = light ? C(214, 140, 39) : C(250, 178, 131);
+  tui::Color green = light ? C(61, 154, 87) : C(127, 216, 143);
+  tui::Color red = light ? C(209, 56, 61) : C(224, 108, 117);
+  tui::Color cyan = light ? C(49, 135, 149) : C(86, 182, 194);
+  tui::Color yellow = C(245, 167, 66);
+  tui::Color codeYellow = C(229, 192, 123);
+  if (ov && ov->active) {
+    bgBase = O(bgBase, ov->bg);
+    bgRaised = O(bgRaised, ov->headBg);
+    bgPrompt = O(bgPrompt, ov->headBg);
+    textBase = O(textBase, ov->fg);
+    textMuted = O(textMuted, ov->fgDim);
+    border = O(border, ov->rule);
+    blue = O(blue, ov->blue);
+    purple = O(purple, ov->purple);
+    green = O(green, ov->green);
+    red = O(red, ov->red);
+    orange = O(orange, ov->gold);
+    yellow = O(yellow, ov->gold);
+  }
+  t.bgBase = bgBase;
+  t.bgRaised = bgRaised;
+  t.bgPrompt = bgPrompt;
+  t.border = border;
+  t.agent = blue;
+  t.textBase = textBase;
+  t.textMuted = textMuted;
+  t.green = green;
+  t.gold = orange;  // accent (headings use purple below)
+  t.blue = blue;
+  t.purple = purple;
+  t.red = red;
+  t.barBg = bgBase;
+  t.barFg = textBase;
+  t.headBg = bgBase;
+  t.user = tui::Style::plain().fg(textBase);
+  t.assistant = tui::Style::plain().fg(textBase);
+  t.reasoning = tui::Style::plain().fg(textMuted).attr(tui::AttrItalic, true);
+  t.tool = tui::Style::plain().fg(textMuted);
+  t.toolResult = tui::Style::plain().fg(textMuted);
+  t.error = tui::Style::plain().fg(red).attr(tui::AttrBold, true);
+  t.header = tui::Style::plain().fg(textBase).attr(tui::AttrBold, true);
+  t.headerDim = tui::Style::plain().fg(textMuted);
+  t.prompt = tui::Style::plain().fg(blue).attr(tui::AttrBold, true);
+  t.inputText = tui::Style::plain().fg(textBase);
+  t.cursor = tui::Style::plain().fg(bgBase).bg(textBase);
+  t.dim = tui::Style::plain().fg(textMuted);
+  t.rule = tui::Style::plain().fg(border);
+  // The status/hint rows are transparent too: the canvas is the terminal's own
+  // background, so a full-width bar fill would repaint the slab we just removed.
+  t.barBase = tui::Style::plain().fg(textMuted);
+  t.barAccent = tui::Style::plain().fg(textBase).bg(bgRaised).attr(tui::AttrBold, true);
+  t.barBusy = tui::Style::plain().fg(yellow).attr(tui::AttrBold, true);
+  t.card = tui::Style::plain().fg(textBase).bg(bgRaised);
+  t.cardDim = tui::Style::plain().fg(textMuted).bg(bgRaised);
+  t.promptCard = tui::Style::plain().fg(textBase).bg(bgPrompt);
+  t.promptDim = tui::Style::plain().fg(textMuted).bg(bgPrompt);
+  t.railCard = tui::Style::plain().fg(blue).bg(bgRaised);
+  t.railPrompt = tui::Style::plain().fg(blue).bg(bgPrompt);
+  t.railBase = tui::Style::plain().fg(border);
+  t.md.text = t.assistant;
+  t.md.heading = tui::Style::plain().fg(purple).attr(tui::AttrBold, true);
+  t.md.bold = tui::Style::plain().fg(yellow).attr(tui::AttrBold, true);
+  t.md.italic = tui::Style::plain().fg(codeYellow).attr(tui::AttrItalic, true);
+  t.md.code = tui::Style::plain().fg(green).bg(bgRaised);
+  t.md.codeBlock = tui::Style::plain().fg(textBase).bg(bgRaised);
+  t.md.codeFence = tui::Style::plain().fg(textMuted).bg(bgRaised);
+  t.md.codeKeyword = tui::Style::plain().fg(purple).attr(tui::AttrBold, true);
+  t.md.codeType = tui::Style::plain().fg(codeYellow);
+  t.md.codeString = tui::Style::plain().fg(green);
+  t.md.codeComment = tui::Style::plain().fg(textMuted).attr(tui::AttrItalic, true);
+  t.md.codeNumber = tui::Style::plain().fg(yellow);
+  t.md.codeFunc = tui::Style::plain().fg(orange);
+  t.md.codePreproc = tui::Style::plain().fg(red);
+  t.md.quote = tui::Style::plain().fg(codeYellow).attr(tui::AttrItalic, true);
+  t.md.quoteMark = tui::Style::plain().fg(codeYellow).attr(tui::AttrBold, true);
+  t.md.bullet = tui::Style::plain().fg(orange).attr(tui::AttrBold, true);
+  t.md.bulletText = t.assistant;
+  t.md.link = tui::Style::plain().fg(orange).attr(tui::AttrUnderline, true);
+  t.md.linkUrl = tui::Style::plain().fg(textMuted).attr(tui::AttrDim, true);
+  t.md.hr = tui::Style::plain().fg(border);
+  t.md.tableHead = tui::Style::plain().fg(yellow).attr(tui::AttrBold, true).attr(tui::AttrUnderline, true);
+  t.md.table = t.assistant;
+  t.md.strike = tui::Style::plain().fg(textMuted).attr(tui::AttrItalic, true);
+  t.md.math = tui::Style::plain().fg(cyan).attr(tui::AttrItalic, true);
+  t.md.mathBlock = tui::Style::plain().fg(cyan).attr(tui::AttrItalic, true);
   return t;
 }
 
@@ -165,7 +299,14 @@ void applyTheme(std::string const& name, ThemeOverride const& ov) {
       return;
     }
   }
-  bool light = (name == "light");
+  // opencode's own theme is the look this UI is modelled on; "dark"/"light"
+  // are kept as aliases so existing settings.json files land on it too.
+  if (name == "dark" || name == "opencode" || name == "light" ||
+      name == "opencode-light") {
+    g_theme = buildOpencodeTheme(name == "light" || name == "opencode-light", &ov);
+    return;
+  }
+  bool light = (name == "daylight");  // legacy light palette, kept under a name
   bool term  = (name == "terminal");
 
   if (light) {
@@ -220,6 +361,20 @@ void applyTheme(std::string const& name, ThemeOverride const& ov) {
     g_theme.md.strike = tui::Style::plain().fg(tui::Color::index(24)).attr(tui::AttrItalic, true);
     g_theme.md.math = tui::Style::plain().fg(tui::Color::rgb(110, 70, 200)).attr(tui::AttrItalic, true);
     g_theme.md.mathBlock = tui::Style::plain().fg(tui::Color::rgb(130, 100, 200)).attr(tui::AttrItalic, true);
+    g_theme.bgBase = tui::Color::rgb(240, 242, 248);
+    g_theme.bgRaised = tui::Color::rgb(230, 234, 244);
+    g_theme.bgPrompt = tui::Color::rgb(238, 241, 247);
+    g_theme.border = tui::Color::rgb(200, 204, 216);
+    g_theme.agent = g_theme.blue;
+    g_theme.textBase = tui::Color::rgb(40, 40, 48);
+    g_theme.textMuted = tui::Color::rgb(90, 100, 115);
+    g_theme.card = tui::Style::plain().fg(g_theme.textBase).bg(g_theme.bgRaised);
+    g_theme.cardDim = tui::Style::plain().fg(g_theme.textMuted).bg(g_theme.bgRaised);
+    g_theme.promptCard = tui::Style::plain().fg(g_theme.textBase).bg(g_theme.bgPrompt);
+    g_theme.promptDim = tui::Style::plain().fg(g_theme.textMuted).bg(g_theme.bgPrompt);
+    g_theme.railCard = tui::Style::plain().fg(g_theme.blue).bg(g_theme.bgRaised);
+    g_theme.railPrompt = tui::Style::plain().fg(g_theme.blue).bg(g_theme.bgPrompt);
+    g_theme.railBase = tui::Style::plain().fg(g_theme.blue);
   } else if (term) {
     g_theme = Theme{};
     auto idx = [](int i) { return tui::Color::index(i); };
@@ -269,7 +424,21 @@ void applyTheme(std::string const& name, ThemeOverride const& ov) {
     g_theme.md.strike = tui::Style::plain().fg(idx(8)).attr(tui::AttrItalic, true);
     g_theme.md.math = tui::Style::plain().fg(idx(5)).attr(tui::AttrItalic, true);
     g_theme.md.mathBlock = tui::Style::plain().fg(idx(5)).attr(tui::AttrItalic, true);
-  } else {  // "dark" default
+    g_theme.bgBase = tui::Color::def();
+    g_theme.bgRaised = tui::Color::def();
+    g_theme.bgPrompt = tui::Color::def();
+    g_theme.border = idx(8);
+    g_theme.agent = idx(4);
+    g_theme.textBase = idx(7);
+    g_theme.textMuted = idx(8);
+    g_theme.card = g_theme.assistant;
+    g_theme.cardDim = g_theme.dim;
+    g_theme.promptCard = g_theme.inputText;
+    g_theme.promptDim = g_theme.dim;
+    g_theme.railCard = tui::Style::plain().fg(idx(4));
+    g_theme.railPrompt = g_theme.railCard;
+    g_theme.railBase = tui::Style::plain().fg(idx(8));
+  } else {  // "tokyonight" fallback
     g_theme = Theme{};
     // Tokyo-Night-inspired palette: soft accents that read well on dark
     // terminals instead of primary-color neon.
@@ -337,6 +506,20 @@ void applyTheme(std::string const& name, ThemeOverride const& ov) {
     g_theme.md.math = tui::Style::plain().fg(tui::Color::rgb(176, 158, 246)).attr(tui::AttrItalic, true);
     g_theme.md.mathBlock =
         tui::Style::plain().fg(tui::Color::rgb(196, 182, 255)).attr(tui::AttrItalic, true);
+    g_theme.bgBase = g_theme.barBg;
+    g_theme.bgRaised = tui::Color::rgb(29, 34, 45);
+    g_theme.bgPrompt = tui::Color::rgb(26, 30, 40);
+    g_theme.border = tui::Color::rgb(58, 66, 82);
+    g_theme.agent = tnBlue;
+    g_theme.textBase = tui::Color::rgb(235, 238, 245);
+    g_theme.textMuted = tui::Color::rgb(120, 130, 148);
+    g_theme.card = tui::Style::plain().fg(g_theme.textBase).bg(g_theme.bgRaised);
+    g_theme.cardDim = tui::Style::plain().fg(g_theme.textMuted).bg(g_theme.bgRaised);
+    g_theme.promptCard = tui::Style::plain().fg(g_theme.textBase).bg(g_theme.bgPrompt);
+    g_theme.promptDim = tui::Style::plain().fg(g_theme.textMuted).bg(g_theme.bgPrompt);
+    g_theme.railCard = tui::Style::plain().fg(tnBlue).bg(g_theme.bgRaised);
+    g_theme.railPrompt = tui::Style::plain().fg(tnBlue).bg(g_theme.bgPrompt);
+    g_theme.railBase = tui::Style::plain().fg(tnBlue);
   }
 }
 
@@ -358,6 +541,23 @@ tui::Style stRule() { return g_theme.rule; }
 tui::Style stBarBase() { return g_theme.barBase; }
 tui::Style stBarAccent() { return g_theme.barAccent; }
 tui::Style stBarBusy() { return g_theme.barBusy; }
+
+// opencode surfaces. The renderer uses these to paint the flat background
+// stack, the "┃" rails and the prompt card.
+tui::Color cBgBase() { return g_theme.bgBase; }
+tui::Color cBgRaised() { return g_theme.bgRaised; }
+tui::Color cBgPrompt() { return g_theme.bgPrompt; }
+tui::Color cBorder() { return g_theme.border; }
+tui::Color cAgent() { return g_theme.agent; }
+tui::Color cTextBase() { return g_theme.textBase; }
+tui::Color cTextMuted() { return g_theme.textMuted; }
+tui::Style stCard() { return g_theme.card; }
+tui::Style stCardDim() { return g_theme.cardDim; }
+tui::Style stPromptCard() { return g_theme.promptCard; }
+tui::Style stPromptDim() { return g_theme.promptDim; }
+tui::Style stRailCard() { return g_theme.railCard; }
+tui::Style stRailPrompt() { return g_theme.railPrompt; }
+tui::Style stRailBase() { return g_theme.railBase; }
 
 tui::MdTheme mdTheme() { return g_theme.md; }
 
@@ -610,12 +810,7 @@ bool App::init(AppConfig const& cfg) {
   // Snapshot the always-available tool set; plugin/MCP tools registered below
   // are auto-advertised in makeToolSubset from the start.
   builtinNames_ = tools_.names();
-  if (!cfg_.pluginsDir.empty()) {
-    std::string e = startPluginsFromDir(cfg_.pluginsDir, tools_, plugins_);
-    if (!e.empty()) {
-      setStatus("plugins: " + e);
-    }
-  }
+  loadPlugins();
   for (auto const& ms : cfg_.mcpServers) {
     if (!ms.enabled || ms.name.empty() || ms.command.empty()) continue;
     auto m = std::make_unique<PluginProcess>();
@@ -645,14 +840,20 @@ void App::fillConvoFromMessages() {
   convo_.clear();
   for (auto const& m : messages_) {
     if (m.role == "user") {
-      convo_.append("\xE2\x9D\xAF " + toPlainText(m.content) + "\n", stUser());
+      convo_.append("", stAssistant());
+      appendUserCard(toPlainText(m.content));
     } else if (m.role == "assistant") {
       for (auto const& tc : m.toolCalls) {
-        convo_.append("\xE2\x9A\x99 " + tc.name + " " + excerpt(tc.arguments, 80) + "\n", stTool());
+        convo_.append("   \xE2\x9A\x99 " + tc.name + " " + excerpt(tc.arguments, 80) + "\n",
+                      stTool());
       }
-      if (!m.content.empty()) convo_.appendMarkdown(m.content, mdTheme());
+      if (!m.content.empty()) {
+        convo_.append("", stAssistant());
+        convo_.appendMarkdown(m.content, mdTheme());
+      }
     } else if (m.role == "tool") {
-      convo_.append("\xE2\x86\xB3 " + excerpt(toPlainText(m.content), 120) + "\n", stToolResult());
+      convo_.append("    \xE2\x86\xB3 " + excerpt(toPlainText(m.content), 120) + "\n",
+                    stToolResult());
     }
   }
   scrollAnchor_ = -1;
@@ -930,22 +1131,15 @@ void App::resize(int cols, int rows) {
   rows_ = rows;
   screen_.resize(cols, rows);
   screen_.reset();
-  convo_.setWidth(cols - 2);
+  // Transcript and prompt share the same content column (opencode pads the
+  // session body by 2 columns, 1 on narrow terminals).
+  int pad = cols_ < 44 ? 1 : 2;
+  convo_.setWidth(std::max(10, cols - 2 * pad));
   if (widthChanged) scrollAnchor_ = convo_.relayout(scrollAnchor_);
-  // The input sits inside a frame: top border, the text rows, then a bottom
-  // border that carries the key hints. One row above the status bar.
-  input_.setBox(tui::Rect(2, rows - 3, cols - 4, 4));
   forceFull_ = true;
 }
 
-int App::convoHeight() const {
-  int r = asking() ? 1 : input_.rowCount();
-  if (r > 4) r = 4;
-  // Must mirror render()'s convoBox, which reserves the frame's rows.
-  bool framed = rows_ >= 9 && cols_ >= 24;
-  int h = framed ? (rows_ - 6 - r) : (rows_ - 5 - r);
-  return h < 1 ? 1 : h;
-}
+int App::convoHeight() const { return promptLayout().convoH; }
 
 std::string App::sizeTag() const {
   char b[24];
@@ -957,6 +1151,186 @@ std::string App::sizeTag() const {
 // screenshot of any screen identifies both the build and the terminal size.
 std::string App::buildTag() const {
   return std::string("v") + kVersion + " " + sizeTag();
+}
+
+// opencode's prompt footer shows the working directory (with ~ for the home
+// dir); Windows separators are normalized so the label reads like a path.
+std::string App::cwdLabel() const {
+  std::error_code ec;
+  std::string s = std::filesystem::current_path(ec).string();
+  if (ec || s.empty()) s = ".";
+  auto env = [](char const* n) {
+    char const* v = std::getenv(n);
+    return v ? std::string(v) : std::string();
+  };
+  std::string home = env("USERPROFILE");
+  if (home.empty()) home = env("HOME");
+  if (!home.empty()) {
+    bool prefix = s.size() >= home.size();
+    for (size_t i = 0; prefix && i < home.size(); i++)
+      if (std::tolower((unsigned char)s[i]) != std::tolower((unsigned char)home[i])) prefix = false;
+    // Only a real path boundary shortens to "~": C:\Users\bo must not turn
+    // C:\Users\bob into "~b".
+    if (prefix && s.size() > home.size() && s[home.size()] != '\\' && s[home.size()] != '/')
+      prefix = false;
+    if (prefix) s = "~" + s.substr(home.size());
+  }
+  for (auto& ch : s)
+    if (ch == '\\') ch = '/';
+  return s.empty() ? std::string(".") : s;
+}
+
+// Provider name for the prompt metadata row: the group that owns the current
+// model, else the host of the configured endpoint.
+std::string App::providerLabel() const {
+  for (auto const& g : cfg_.groups)
+    for (auto const& m : g.models)
+      if (m == cfg_.model) return g.provider;
+  std::string s = cfg_.baseUrl;
+  auto scheme = s.find("://");
+  if (scheme != std::string::npos) s = s.substr(scheme + 3);
+  auto slash = s.find('/');
+  if (slash != std::string::npos) s = s.substr(0, slash);
+  return s;
+}
+
+// Geometry of the opencode-style prompt card. Everything is derived from the
+// bottom edge so the footer, cap, metadata and input stay glued together no
+// matter how many rows the input grows to.
+App::PromptLayout App::promptLayout() const {
+  PromptLayout L;
+  int pad = cols_ < 44 ? 1 : 2;
+  L.home = convo_.lineCount() == 0 && rows_ >= 12 && cols_ >= 24;
+  L.compact = rows_ < 9 || cols_ < 24;
+  int inpRows = asking() ? 1 : input_.rowCount();
+  if (inpRows < 1) inpRows = 1;
+  int maxInp = std::max(1, std::min(8, rows_ / 3));
+  if (inpRows > maxInp) inpRows = maxInp;
+  L.inpRows = inpRows;
+
+  if (L.compact) {
+    L.home = false;
+    L.x = 0;
+    L.w = cols_;
+    int h = std::min(inpRows, std::max(1, rows_ - 1));
+    L.inpRows = h;
+    L.padTop = rows_ - h;  // first input row (no padding row)
+    L.inputLast = L.padTop + h - 1;
+    L.convoH = std::max(1, L.padTop);
+    return L;
+  }
+
+  // opencode caps the home prompt at 75 columns and centers it.
+  int w = L.home ? std::min(75, cols_ - 2 * pad) : cols_ - 2 * pad;
+  if (w < 20) w = cols_ - 2 * pad;
+  if (w < 10) w = 10;
+  L.w = w;
+  L.x = L.home ? std::max(pad, (cols_ - w) / 2) : pad;
+
+  // card rows below the input: blank, metadata, cap, footer.
+  auto placeFromBottom = [&]() {
+    L.footerY = rows_ - 1;
+    L.inputLast = L.footerY - 4;
+    L.padTop = L.inputLast - L.inpRows;
+  };
+  if (L.home) {
+    int cardH = L.inpRows + 5;
+    int total = 4 + 1 + cardH;  // logo rows + gap + card
+    int top = (rows_ - total) / 2;
+    if (top < 1) top = 1;
+    L.padTop = top + 5;
+    if (L.padTop + cardH > rows_) L.padTop = std::max(1, rows_ - cardH);
+    L.inputLast = L.padTop + L.inpRows;
+  } else {
+    placeFromBottom();
+    while (L.padTop < 1 && L.inpRows > 1) {
+      L.inpRows--;
+      placeFromBottom();
+    }
+    if (L.padTop < 0) L.padTop = 0;
+  }
+  L.metaY = L.inputLast + 2;
+  L.capY = L.metaY + 1;
+  L.footerY = L.capY + 1;
+  // One blank row above the transcript, one blank row between it and the card.
+  int top = 1;
+  int h = L.padTop - top - 1;
+  if (h < 1) h = 1;
+  L.convoH = h;
+  return L;
+}
+
+// opencode's home wordmark: two halves (muted left, bright bold right) whose
+// "_" / "^" / "~" cells are filled with a 25%-tint shadow of the canvas.
+void App::drawHomeLogo(int x, int w, int lastY) {
+  static char const* left[4] = {
+      "                   ",
+      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 "
+      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x84",
+      "\xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88^^^ \xE2\x96\x88__\xE2\x96\x88",
+      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 "
+      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x80~~\xE2\x96\x80",
+  };
+  static char const* right[4] = {
+      "             \xE2\x96\x84     ",
+      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 "
+      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88",
+      "\xE2\x96\x88___ \xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88^^^",
+      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 "
+      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80",
+  };
+  int const logoW = 19 + 1 + 19;
+  if (w < logoW || lastY < 4) return;
+  int x0 = x + (w - logoW) / 2;
+  if (x0 < x) x0 = x;
+  auto tint = [](tui::Color base, tui::Color fg) {
+    auto mix = [](uint8_t a, uint8_t b) { return (uint8_t)(a + ((int)b - (int)a) / 4); };
+    return tui::Color::rgb(mix(base.r(), fg.r()), mix(base.g(), fg.g()), mix(base.b(), fg.b()));
+  };
+  auto drawHalf = [&](char const* line, int px, int py, tui::Color fg, tui::Color shadow, bool bold) {
+    int cx = px;
+    for (size_t i = 0; line[i];) {
+      size_t con = 0;
+      uint32_t cp = tui::utf8Decode(line + i, strlen(line + i), con);
+      if (con == 0) con = 1;
+      i += con;
+      tui::Style st = tui::Style::plain().fg(fg);
+      if (bold) st.attr(tui::AttrBold, true);
+      uint32_t out = cp;
+      if (cp == '_') {
+        out = ' ';
+        st.bg(shadow);
+      } else if (cp == '^') {
+        out = 0x2580;  // ▀ upper half block
+        st.bg(shadow);
+      } else if (cp == '~') {
+        out = 0x2580;
+        st.fg(shadow);
+      } else if (cp == ',') {
+        out = 0x2584;  // ▄ lower half block
+        st.fg(shadow);
+      }
+      screen_.put(cx, py, out, st);
+      cx += (cp >= 0x20 && cp < 0x7F) ? 1 : std::max(1, (int)tui_ww::wcwidth(cp));
+    }
+  };
+  tui::Color bg = cBgBase();
+  tui::Color lfg = cTextMuted(), rfg = cTextBase();
+  tui::Color lshadow = tint(bg, lfg), rshadow = tint(bg, rfg);
+  for (int r = 0; r < 4; r++) {
+    int py = lastY - 3 + r;
+    drawHalf(left[r], x0, py, lfg, lshadow, false);
+    drawHalf(right[r], x0 + 20, py, rfg, rshadow, true);
+  }
+}
+
+// A user turn is opencode's raised card: a "┃" rail in the agent color, two
+// columns of padding, one blank padded row above and below, and a solid
+// raised background that drawTextView extends across the full width.
+void App::appendUserCard(std::string const& text) {
+  if (convo_.streaming()) convo_.endStream();
+  std::string body = "\n" + text + "\n";
+  convo_.appendGutter(body, stCard(), "\xE2\x94\x83", stRailCard(), 2);
 }
 
 void App::overlayChrome(std::string const& title, std::string const& rightTag) {
@@ -1008,7 +1382,43 @@ std::string App::execTool(std::string const& name, std::string const& argsJson) 
     return mini::dump(e);
   }
   auto t0 = std::chrono::steady_clock::now();
+  {
+    // Plugin lifecycle hooks: every dispatch through execTool (main turns,
+    // sub-agents) notifies plugins that advertised the matching hook.
+    mini::Value before = mini::Value::makeObject();
+    before.set("tool", mini::Value::makeString(name));
+    mini::Value am;
+    if (mini::tryParse(argsJson, am) && am.type == mini::Value::Object) {
+      before.set("arguments", std::move(am));
+    } else {
+      before.set("arguments", mini::Value::makeString(argsJson));
+    }
+    emitPluginEvent(plugins_, "tool.before", std::move(before));
+  }
   std::string result = tools_.run(name, argsJson);
+  {
+    mini::Value after = mini::Value::makeObject();
+    after.set("tool", mini::Value::makeString(name));
+    mini::Value am;
+    if (mini::tryParse(argsJson, am) && am.type == mini::Value::Object) {
+      after.set("arguments", std::move(am));
+    } else {
+      after.set("arguments", mini::Value::makeString(argsJson));
+    }
+    mini::Value rv;
+    bool ok = !mini::tryParse(result, rv) || !rv.has("error");
+    after.set("ok", mini::Value::makeBool(ok));
+    after.set("duration_ms",
+              mini::Value::makeInt((int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - t0)
+                                       .count()));
+    // Cap the echoed result: the pipe is line-framed and plugins rarely need
+    // more than the head of a large tool output.
+    std::string text = result;
+    if (text.size() > 2000) text = text.substr(0, 2000) + "...[truncated]";
+    after.set("result", mini::Value::makeString(text));
+    emitPluginEvent(plugins_, "tool.after", std::move(after));
+  }
   recordToolRun((int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t0)
                     .count());
@@ -1250,6 +1660,186 @@ void App::runWsCommand(std::string const& sub) {
   setStatus("用法: /ws [list|use N|PATH|add PATH|rm N|on|off]");
 }
 
+// ---------------------------------------------------------------------------
+// Plugins: sources from cfg_.plugins (dir | git:URL) plus the legacy --plugins
+// dir. Unloading reverts overrides and removes added tools so a reload cannot
+// leave patched builtins behind.
+// ---------------------------------------------------------------------------
+void App::loadPlugins() {
+  pluginAdded_.clear();
+  pluginOverrides_.clear();
+  if (!cfg_.pluginsDir.empty()) loadOnePluginSource(cfg_.pluginsDir, "--plugins");
+  for (auto const& src : cfg_.plugins) loadOnePluginSource(src, "");
+}
+
+void App::loadOnePluginSource(std::string const& src, std::string const& label) {
+  std::string dir = src;
+  if (src.rfind("git:", 0) == 0) {
+    std::string url = trimStr(src.substr(4));
+    if (url.empty()) {
+      setStatus("plugin " + (label.empty() ? std::string() : label + ": ") +
+                "empty git url");
+      return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(defaultManagedPluginsDir(), ec);
+    // Derive the clone dir name from the URL's file name.
+    std::string name = url;
+    while (!name.empty() && name.back() == '/') name.pop_back();
+    auto slash = name.find_last_of('/');
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".git") == 0)
+      name = name.substr(0, name.size() - 4);
+    std::string safe;
+    for (char c : name) {
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+          c == '.' || c == '_' || c == '-')
+        safe += c;
+    }
+    if (safe.empty()) {
+      setStatus("plugin: cannot derive a clone dir name from " + url);
+      return;
+    }
+    dir = (std::filesystem::path(defaultManagedPluginsDir()) / safe).string();
+    if (!std::filesystem::is_directory(dir, ec)) {
+      std::string cmd = "git clone --depth 1 \"" + url + "\" \"" + dir + "\"";
+      CapturedCmd c = runCommandCaptured(cmd, 8192, 180000);
+      if (c.exitCode != 0) {
+        std::string tail = c.out;
+        if (tail.size() > 400) tail = tail.substr(tail.size() - 400);
+        setStatus("plugin git clone failed (exit " + std::to_string(c.exitCode) + ")" +
+                  (tail.empty() ? "" : ": " + trimStr(tail)));
+        return;
+      }
+    }
+  } else {
+    std::error_code ec;
+    std::string abs = std::filesystem::absolute(src, ec).string();
+    if (!ec) dir = abs;
+  }
+  std::vector<LoadedPluginInfo> infos;
+  std::string e = loadPluginDir(dir, tools_, plugins_, &infos);
+  if (!e.empty()) {
+    setStatus(label.empty() ? "plugins: " + e : "plugins " + label + ": " + e);
+  }
+  for (auto& li : infos) {
+    pluginAdded_.push_back(std::move(li.added));
+    pluginOverrides_.push_back(std::move(li.overrides));
+  }
+}
+
+void App::unloadAllPlugins() {
+  for (size_t i = 0; i < plugins_.size(); i++) {
+    if (i < pluginOverrides_.size())
+      for (auto const& n : pluginOverrides_[i]) tools_.revert(n);
+    if (i < pluginAdded_.size())
+      for (auto const& n : pluginAdded_[i]) tools_.remove(n);
+  }
+  plugins_.clear();  // each unique_ptr destructor stops its child
+  pluginAdded_.clear();
+  pluginOverrides_.clear();
+}
+
+void App::runPluginCommand(std::string const& rest) {
+  auto save = [&]() {
+    if (!cfg_.settingsPath.empty()) saveSettingsFile(cfg_.settingsPath, cfg_);
+  };
+  if (rest.empty() || rest == "list") {
+    if (convo_.streaming()) convo_.endStream();
+    std::string out = "plugin sources (" + std::to_string(cfg_.plugins.size()) +
+                      "), loaded " + std::to_string(plugins_.size());
+    if (!cfg_.pluginsDir.empty()) out += "\n  --plugins: " + cfg_.pluginsDir;
+    if (cfg_.plugins.empty() && cfg_.pluginsDir.empty())
+      out += "\n  (no sources; /plugin add DIR|git:URL to register one)";
+    for (size_t i = 0; i < cfg_.plugins.size(); i++)
+      out += "\n  " + std::to_string(i + 1) + ". " + cfg_.plugins[i];
+    for (auto const& p : plugins_) {
+      out += "\n  \xC2\xBB " + p->name() +
+             (p->version().empty() ? "" : " v" + p->version()) +
+             (p->running() ? " [running, " : " [down, ") +
+             std::to_string(p->toolCount()) + " tools";
+      if (!p->hooks().empty())
+        out += ", " + std::to_string(p->hooks().size()) + " hooks";
+      if (!p->skills().empty())
+        out += ", " + std::to_string(p->skills().size()) + " skills";
+      out += "]";
+    }
+    out += "\n  /plugin add DIR|git:URL \xC2\xB7 /plugin remove N \xC2\xB7 /plugin reload";
+    convo_.append(out + "\n", stAssistant());
+    setStatus("/plugin 管理插件源：list | add | remove | reload");
+    return;
+  }
+  if (rest.rfind("add ", 0) == 0) {
+    std::string src = trimStr(rest.substr(4));
+    if (src.empty()) {
+      setStatus("用法: /plugin add DIR|git:URL");
+      return;
+    }
+    std::string norm = src;
+    if (src.rfind("git:", 0) != 0) {
+      std::error_code ec;
+      std::string abs = std::filesystem::absolute(src, ec).string();
+      if (ec || !std::filesystem::is_directory(abs, ec)) {
+        setStatus("不是目录: " + src);
+        return;
+      }
+      norm = abs;
+    }
+    for (auto const& s : cfg_.plugins)
+      if (s == norm) {
+        setStatus("已是插件源: " + norm);
+        return;
+      }
+    cfg_.plugins.push_back(norm);
+    save();
+    unloadAllPlugins();
+    loadPlugins();
+    setStatus("已登记并加载插件源: " + norm + "（共 " +
+              std::to_string(cfg_.plugins.size()) + " 个源）");
+    return;
+  }
+  if (rest.rfind("remove ", 0) == 0) {
+    std::string arg = trimStr(rest.substr(7));
+    if (arg.empty()) {
+      setStatus("用法: /plugin remove N");
+      return;
+    }
+    bool numeric = !arg.empty();
+    for (char ch : arg)
+      if (ch < '0' || ch > '9') numeric = false;
+    int idx = -1;
+    if (numeric) {
+      int i = std::atoi(arg.c_str());
+      if (i >= 1 && i <= (int)cfg_.plugins.size()) idx = i - 1;
+    } else {
+      for (size_t i = 0; i < cfg_.plugins.size(); i++)
+        if (cfg_.plugins[i] == arg) {
+          idx = (int)i;
+          break;
+        }
+    }
+    if (idx < 0) {
+      setStatus("未找到插件源: " + arg + "（/plugin 查看列表）");
+      return;
+    }
+    std::string gone = cfg_.plugins[(size_t)idx];
+    cfg_.plugins.erase(cfg_.plugins.begin() + idx);
+    save();
+    unloadAllPlugins();
+    loadPlugins();
+    setStatus("已移除插件源: " + gone + "（剩 " +
+              std::to_string(cfg_.plugins.size()) + "）");
+    return;
+  }
+  if (rest == "reload") {
+    unloadAllPlugins();
+    loadPlugins();
+    setStatus("插件已重载（" + std::to_string(plugins_.size()) + " 个进程）");
+    return;
+  }
+  setStatus("用法: /plugin [list] | add DIR|git:URL | remove N | reload");
+}
+
 std::vector<std::string> App::makeToolSubset() const {
   static const char* kMinimal[] = {"shell_exec", "edit", "ask_user"};
   Mode m = modeFromString(cfg_.mode);
@@ -1324,17 +1914,11 @@ void App::submit(std::string const& text) {
 void App::startTurn(std::string const& userText) {
   if (busy_.exchange(true)) return;
   if (convo_.streaming()) convo_.endStream();
-  // Turn separator: a blank line plus a faint rule keeps consecutive turns
-  // visually distinct in the scrollback.
-  if (turnNum_ > 0) {
-    int w = std::max(8, std::min(cols_ - 2, 60));
-    std::string rule;
-    rule.reserve((size_t)w * 3);
-    for (int i = 0; i < w; i++) rule += "\xE2\x94\x80";  // ─
-    convo_.append("\n", stDim());
-    convo_.append(rule + "\n", stRule(), /*verbatim=*/true);
-  }
-  convo_.append("\xE2\x9D\xAF " + userText + "\n", stUser());
+  // opencode spaces turns with a blank line; the user turn itself is a raised
+  // card with a "┃" rail instead of a "❯" prompt line.
+  if (turnNum_ > 0) convo_.append("", stAssistant());
+  appendUserCard(userText);
+  convo_.append("", stAssistant());
 
   turnNum_++;
   {
@@ -1370,6 +1954,8 @@ void App::startTurn(std::string const& userText) {
     std::string sys = cfg_.systemPrompt;
     std::string rules = loadRulesText(cfg_.rulesPath);
     if (!rules.empty()) sys += "\n\n" + rules;
+    std::string skills = pluginSkillsText(plugins_);
+    if (!skills.empty()) sys += "\n\n" + skills;
     std::string mi = modeInstructions(modeFromString(cfg_.mode));
     if (!mi.empty()) sys += "\n\n" + mi;
     sys += workspaceNote();
@@ -1379,6 +1965,10 @@ void App::startTurn(std::string const& userText) {
   opts.prune = cfg_.pruneBeforeSend;
   applyThinking(opts);
   if (!cfg_.jsonMode) opts.toolsJson = tools_.toolsJson(makeToolSubset());
+  // Fresh cancellation token per turn: Esc / Ctrl+C / serve "cancel" flips it
+  // and the transport aborts the transfer instead of draining the response.
+  cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
+  opts.cancel = cancelFlag_;
 
   worker_ = std::thread([this, snapshot, opts]() mutable {
     int rc = 0;
@@ -1551,7 +2141,7 @@ std::string safe = stripAnsi(ev.text);
   case StreamKind::ToolCall: {
     settleTrajStream();
     if (convo_.streaming()) convo_.endStream();
-    convo_.append("  \xE2\x9A\x99 " + stripAnsi(ev.toolName) + " " +
+    convo_.append("   \xE2\x9A\x99 " + stripAnsi(ev.toolName) + " " +
                       stripAnsi(excerpt(ev.toolArgs, 80)) + "\n",
                   stTool());
     agent::TrajEvent te;
@@ -1610,6 +2200,10 @@ std::string safe = stripAnsi(ev.text);
         traj_.append(te);
         break;
       }
+      case StreamKind::Reset:
+        // Nothing to unwind here: the streaming block keeps whatever text it
+        // already rendered and the next delta starts a fresh one.
+        break;
       case StreamKind::Done:
         break;
       case StreamKind::Models: {
@@ -1650,7 +2244,9 @@ std::string safe = stripAnsi(ev.text);
 persistSession(true);  // exit: never lose the last turn to the save throttle
         busy_ = false;
         if (worker_.joinable()) worker_.join();
-        if (ev.turnRc != 0) {
+        if (ev.turnRc == -3) {
+          appendBlock("request cancelled", stDim(), true);
+        } else if (ev.turnRc != 0) {
           appendError("turn ended with code " + std::to_string(ev.turnRc));
         }
         appendTurnEndTraj(turnNum_, ev.turnRc);
@@ -1773,8 +2369,70 @@ void App::runCommand(std::string const& line) {
     setStatus("/stats");
     return;
   }
+
+  if (rest == "net" || rest == "net doctor") {
+    // Connectivity doctor: one short GET against the configured endpoint.
+    // Synchronous but time-boxed (3s connect / 8s total) because it is an
+    // explicit diagnostic; the report names the failing layer instead of
+    // leaving the user with a bare "network error".
+    if (busy_) {
+      setStatus("request in flight; run /net when it finishes");
+      return;
+    }
+    std::string base = client_.baseUrl();
+    std::string url = base;
+    if (!url.empty() && url.back() != '/') url += '/';
+    url += "models";
+    HttpRequest req;
+    req.url = url;
+    req.method = "GET";
+    req.connectTimeoutSec = 3;
+    req.idleTimeoutSec = 5;
+    req.totalTimeoutSec = 8;
+    if (!client_.apiKey().empty())
+      req.headers.push_back({"Authorization", "Bearer " + client_.apiKey()});
+    setStatus("net doctor: probing " + url);
+    auto t0 = std::chrono::steady_clock::now();
+    HttpResponse hr = httpPerform(req, nullptr);
+    long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - t0)
+                       .count();
+    auto envOr = [](char const* a, char const* b) -> std::string {
+      char const* v = std::getenv(a);
+      if (!v || !*v) v = std::getenv(b);
+      return v ? v : "";
+    };
+    std::string proxy = envOr("https_proxy", "HTTPS_PROXY");
+    if (proxy.empty()) proxy = envOr("http_proxy", "HTTP_PROXY");
+    std::string noProxy = envOr("no_proxy", "NO_PROXY");
+    if (convo_.streaming()) convo_.endStream();
+    convo_.append("\xE2\x96\x88 net doctor\n", stBarAccent());
+    convo_.append("  base_url  " + base + "\n", stAssistant());
+    convo_.append("  endpoint  " + url + "\n", stAssistant());
+    convo_.append("  api_key   " + std::string(client_.apiKey().empty() ? "missing" : "set") + "\n",
+                  stAssistant());
+    convo_.append("  proxy     " + (proxy.empty() ? std::string("(none)") : proxy) +
+                      (noProxy.empty() ? "" : "   no_proxy=" + noProxy) + "\n",
+                  stAssistant());
+    convo_.append("  result    " + std::string(netErrorName(hr.error)) + "  status=" +
+                      std::to_string(hr.status) + "  " + std::to_string(ms) + "ms  " +
+                      std::to_string(hr.bytes) + "B\n",
+                  hr.error == NetError::None && hr.status < 400 ? stAssistant() : stError());
+    if (!hr.errorDetail.empty())
+      convo_.append("  detail    " + hr.errorDetail + "\n", stDim());
+    setStatus("/net doctor");
+    return;
+  }
   if (rest == "usage" || rest == "cost") {
     usageOpen_ = true;
+    return;
+  }
+  if (rest == "plugin" || rest.rfind("plugin ", 0) == 0) {
+    if (busy_) {
+      setStatus("request in flight; manage plugins when it finishes");
+      return;
+    }
+    runPluginCommand(rest == "plugin" ? "" : trimStr(rest.substr(7)));
     return;
   }
   if (rest == "ws" || rest.rfind("ws ", 0) == 0 || rest == "workspace" ||
@@ -1887,10 +2545,10 @@ void App::runCommand(std::string const& line) {
   }
   if (rest.rfind("theme ", 0) == 0) {
     std::string name = rest.substr(6);
-    if (name != "dark" && name != "light" && name != "terminal" &&
-        name != "nord" && name != "gruvbox" && name != "dracula" &&
-        name != "solarized") {
-      setStatus("theme: dark | light | terminal | nord | gruvbox | dracula | solarized");
+    if (name != "opencode" && name != "opencode-light" && name != "dark" &&
+        name != "light" && name != "terminal" && name != "nord" &&
+        name != "gruvbox" && name != "dracula" && name != "solarized") {
+      setStatus("theme: opencode | opencode-light | terminal | nord | gruvbox | dracula | solarized");
       return;
     }
     cfg_.theme = name;
@@ -2042,7 +2700,9 @@ void App::handleEvent(tui::Event const& e) {
   if (e.type == tui::EventType::Key) {
     if (e.ch == tui::KeyCtrlC) {
       if (busy_) {
-        setStatus("request in flight; it will finish. Ctrl+C again to quit");
+        // First Ctrl+C cancels the in-flight turn; once idle it quits.
+        if (cancelFlag_) cancelFlag_->store(true);
+        setStatus("cancelling request... (Ctrl+C again when idle to quit)");
       } else {
         running_ = false;
       }
@@ -2319,6 +2979,7 @@ void App::handleEvent(tui::Event const& e) {
       return;
     }
     if (e.ch == tui::KeyEscape) {
+      if (busy_ && cancelFlag_) cancelFlag_->store(true);
       if (convo_.streaming()) { convo_.cancelStream(); }
       input_.setText("");
       return;
@@ -2463,8 +3124,9 @@ void App::handleEvent(tui::Event const& e) {
     // Position-aware wheel: over the input line it recalls history, over the
     // conversation it scrolls. Uses the event's mouse coordinates (Windows
     // Terminal and SGR mouse both carry them).
-    int inputY = rows_ - 2;
-    if (e.mouse.y == inputY && !asking() && !busy_) {
+    PromptLayout const lay = promptLayout();
+    int const inputTop = lay.compact ? lay.padTop : lay.padTop + 1;
+    if (!asking() && !busy_ && e.mouse.y >= inputTop && e.mouse.y <= lay.inputLast) {
       input_.historyRecall(e.mouse.wheel > 0 ? 1 : -1);
       return;
     }
@@ -2724,7 +3386,8 @@ void App::openSessions() {
 void App::closeSessions() {
   sessOpen_ = false;
   sessRenaming_ = false;
-  input_.setBox(tui::Rect(2, rows_ - 3, cols_ - 4, 4));  // restore main input line
+  // render() positions the prompt card from promptLayout() every frame, so no
+  // box restore is needed here (the old fixed row would be wrong anyway).
 }
 
 void App::refreshSessList() {
@@ -3108,6 +3771,7 @@ void App::renderSessions() {
     int n = snprintf(tmp, sizeof tmp, "\x1b[%d;%dH", input_.cursorScreenY() + 1,
                      input_.cursorScreenX() + 1);
     tui::platform::writeAll(tmp, (size_t)n);
+    renderer_.noteCursor(input_.cursorScreenX(), input_.cursorScreenY());
     tui::platform::showCursor();
   }
 }
@@ -3293,11 +3957,13 @@ CmdDef const kCommands[] = {
     {"think", "模型思考强度 auto|none|minimal|low|medium|high|max", "", true},
     {"mcp", "MCP 服务器连接状态", "", false},
     {"ws", "工作区: /ws list|use N|add PATH|rm N|on|off", "", true},
+    {"plugin", "插件: /plugin list|add DIR|git:URL|remove N|reload", "", true},
     {"json", "切换 JSON 输出模式", "", false},
     {"provider", "弹窗配置服务商 base_url / key / 模型", "", false},
     {"settings", "设置(价格/预算/工具开关)", "Ctrl+S", false},
     {"usage", "用量与成本环", "Ctrl+U", false},
     {"stats", "一行用量统计(写入对话)", "", false},
+    {"net", "网络体检:端点连通性/延迟/错误层", "", false},
     {"trajectory", "事件轨迹查看", "Ctrl+T", false},
     {"sessions", "会话列表", "Ctrl+O", false},
     {"save", "立即保存会话到文件", "", false},
@@ -3313,6 +3979,7 @@ std::string lowerAscii(std::string const& s) {
 
 // --serve: the desktop palette lists the TUI's own command table rather than
 // keeping a second copy that can drift out of sync with kCommands.
+}  // namespace
 void serveEmitCommands() {
   mini::Value list = mini::Value::makeArray();
   for (auto const& c : kCommands) {
@@ -3327,6 +3994,7 @@ void serveEmitCommands() {
   o.set("list", list);
   serveEmit(o);
 }
+namespace {
 
 }  // namespace
 
@@ -3334,72 +4002,9 @@ void serveEmitCommands() {
 // connected to, and the handful of keys worth knowing. Only shown when the
 // conversation has nothing in it, so resuming a session stays clean.
 void App::printWelcome() {
-  if (convoHeight() < 6) return;  // too short for chrome: leave every row for content
-  tui::Glyphs const g = tui::glyphsFor(caps_);
-  bool const uni = caps_.unicode;
-  auto utf8 = [](char32_t cp) {
-    std::string s;
-    if (cp < 0x80) s += (char)cp;
-    else if (cp < 0x800) {
-      s += (char)(0xC0 | (cp >> 6));
-      s += (char)(0x80 | (cp & 0x3F));
-    } else {
-      s += (char)(0xE0 | (cp >> 12));
-      s += (char)(0x80 | ((cp >> 6) & 0x3F));
-      s += (char)(0x80 | (cp & 0x3F));
-    }
-    return s;
-  };
-  std::string const hLine = utf8(g.hLine), vLine = utf8(g.vLine);
-  std::string const tl = utf8(g.tlR), tr = utf8(g.trR), bl = utf8(g.blR), br = utf8(g.brR);
-
-  int const usable = std::max(10, cols_ - 2);  // the pane starts at column 1
-  int boxW = usable - 8;
-  if (boxW > 56) boxW = 56;
-  if (boxW < 24) boxW = 24;
-  if (boxW > usable - 2) boxW = usable - 2;
-  int const left = std::max(0, (usable - (boxW + 4)) / 2);
-  auto fit = [](std::string s, int max) { return trimDisplay(s, max); };
-  auto row = [&](std::string const& s, tui::Style st = tui::Style::plain()) {
-    std::string body = fit(s, boxW);
-    int pad = boxW - displayWidth(body);
-    if (pad < 0) pad = 0;
-    // No trailing '\n': TextView::append wraps its argument, and a final
-    // newline would become an extra empty line that doubles the card height.
-    // verbatim: the padded row IS the artwork, so reflow must not break it.
-    convo_.append(std::string(left, ' ') + vLine + " " + body + std::string(pad, ' ') + " " + vLine,
-                  st, true);
-  };
-  auto center = [&](std::string const& s) {
-    int off = (boxW - displayWidth(s)) / 2;
-    if (off < 0) off = 0;
-    return std::string(off, ' ') + s;
-  };
-  auto border = [&](std::string const& l, std::string const& r) {
-    std::string s = std::string(left, ' ') + l;
-    for (int i = 0; i < boxW + 2; i++) s += hLine;
-    return s + r;
-  };
-
-  tui::Style logo = tui::Style::plain().fg(cGold()).attr(tui::AttrBold, true);
-  bool const tiny = convoHeight() < 12;  // short terminal: card without the details
-  convo_.append(border(tl, tr), stRule(), true);
-  row(center("E M B E R"), logo);
-  row(center(std::string("v") + kVersion), stDim());  // build id, tiny card too
-  if (!tiny) {
-    row(center(uni ? "终端里的软件工程 agent" : "terminal software-engineering agent"),
-        stAssistant());
-    row("");
-    row(std::string(uni ? "端点   " : "endpoint  ") + cfg_.baseUrl, stDim());
-    // No model line here: the input frame's top edge already carries it, and
-    // the card is on screen at the same time.
-    row("");
-    row(uni ? "Enter 发送      /help 全部命令" : "Enter send      /help all commands", stPrompt());
-    row(uni ? "Ctrl+P 面板   Ctrl+O 会话   Ctrl+G 下一个"
-            : "Ctrl+P palette  Ctrl+O sessions  Ctrl+G next",
-        stPrompt());
-  }
-  convo_.append(border(bl, br), stRule(), true);
+  // The home screen is painted by render(): an opencode wordmark above the
+  // centered prompt. Nothing to seed into the transcript, otherwise the very
+  // first frame would look like a resumed session and scroll the logo away.
 }
 
 void App::printHelp(bool firstRun) {
@@ -3433,7 +4038,7 @@ void App::printHelp(bool firstRun) {
   cmd("  /clear       清空对话    /compact 压缩上下文    /new 新会话");
   cmd("  /json        切换 JSON 模式    /model NAME 切换模型");
   cmd("  /model       分组模型列表(settings.json 配 providers/groups)  /model add|rm NAME");
-  cmd("  /theme NAME  主题 dark|light|terminal|nord|gruvbox|dracula|solarized");
+  cmd("  /theme NAME  主题 opencode|opencode-light|terminal|nord|gruvbox|dracula|solarized");
   cmd("  /mode NAME   模式 standard|minimal|ptc|creator");
   cmd("  /think NAME  思考强度 auto|none|minimal|low|medium|high|max(auto=不发参数)");
   cmd("  /think NAME  模型思考强度 auto|none|minimal|low|medium|high|max (auto=不发参数)");
@@ -3443,6 +4048,7 @@ void App::printHelp(bool firstRun) {
   cmd("  /provider    弹窗填写服务商(base_url/key/model)，同首次启动界面");
   cmd("  /settings    设置(价格/预算/工具开关)");
   cmd("  /usage       用量与成本环(快捷键 Ctrl+U)    /stats 一行统计");
+  cmd("  /net         网络体检(端点连通性/延迟/错误层)");
   cmd("  /trajectory  事件轨迹(快捷键 Ctrl+T)");
   cmd("  /sessions    会话列表(快捷键 Ctrl+O)      — 需会话目录");
   cmd("  /save        立即保存会话(--session 文件 / 当前会话)");
@@ -3512,7 +4118,7 @@ App::ArgSug App::argSuggest(std::string const& text) const {
     pool = modelChoices();
     if (pool.empty()) pool = modelList_;
   } else if (cmd == "theme") {
-    pool = {"dark", "light", "terminal", "nord", "gruvbox", "dracula", "solarized"};
+    pool = {"opencode", "opencode-light", "terminal", "nord", "gruvbox", "dracula", "solarized"};
   } else if (cmd == "mode") {
     pool = {"standard", "minimal", "ptc", "creator"};
   } else if (cmd == "think") {
@@ -3762,11 +4368,10 @@ void App::drawCommandSuggest() {
   if (selRef < 0) selRef = 0;
   if (selRef >= total) selRef = total - 1;
 
-  int inpRows = asking() ? 1 : input_.rowCount();
-  if (inpRows > 4) inpRows = 4;
-  int bottom = rows_ - 3 - inpRows;  // divider row; popup sits above it
+  PromptLayout const L = promptLayout();
+  int bottom = L.padTop - 1;  // popup sits directly above the prompt card
   int top = bottom - n;
-  if (top < 2) { n -= 2 - top; top = 2; }  // shrink if the window is short
+  if (top < 1) { n -= 1 - top; top = 1; }  // shrink if the window is short
   if (n <= 0) { cmdSug_ = false; return; }
   cmdSugRows_ = n;
 
@@ -3785,30 +4390,35 @@ void App::drawCommandSuggest() {
     rows.push_back(std::move(r));
   }
   tui::Style selSt = tui::Style::plain()
-                         .fg(tui::Color::rgb(16, 22, 34))
-                         .bg(tui::Color::rgb(122, 162, 247))
+                         .fg(cBgBase())
+                         .bg(cAgent())
                          .attr(tui::AttrBold, true);
-  tui::Style rowSt = tui::Style::plain().bg(tui::Color::rgb(24, 28, 38));
-  tui::Style nameSt = rowSt.fg(tui::Color::rgb(169, 177, 214));
-  tui::Style descSt = rowSt.fg(tui::Color::rgb(120, 130, 155));
-  tui::drawSuggestRows(screen_, tui::Rect{0, top, cols_, n}, rows, selRef,
+  tui::Style rowSt = tui::Style::plain().bg(cBgRaised());
+  tui::Style nameSt = rowSt.fg(cTextBase());
+  tui::Style descSt = rowSt.fg(cTextMuted());
+  tui::drawSuggestRows(screen_, tui::Rect{L.x, top, L.w, n}, rows, selRef,
                        selSt, rowSt, nameSt, descSt, descSt);
 }
 
 void App::render() {
   frame_++;
+  // Layout is needed for the frame signature too: home vs. session changes the
+  // prompt position entirely and must trigger a clean repaint.
+  PromptLayout const L = promptLayout();
   // Structural changes (resize, overlay toggles, input-area height changes)
   // require wiping the whole canvas; steady-state frames rely on the screen
   // diff so unchanged cells emit nothing.
   uint32_t sig = (uint32_t)(sessOpen_ | (trajOpen_ << 1) | (usageOpen_ << 2) |
                              (settingsOpen_ << 3) | (providerOpen_ << 4) | (asking() << 5) |
-                            ((uint32_t)input_.rowCount() << 6) | (cmdOpen_ << 9));
+                            ((uint32_t)L.inpRows << 6) | (cmdOpen_ << 9) |
+                            ((uint32_t)L.home << 10) | ((uint32_t)L.compact << 11));
   sig = sig * 100003 + (uint32_t)cols_ * 9511 + (uint32_t)rows_;
-  // The input frame's border carries the session title and model, so a session
-  // switch or /model change has to force a full repaint of those cells.
+  // The prompt metadata carries the session title, model and thinking level,
+  // so a switch or /model change has to force a full repaint of those cells.
   uint32_t label = 2166136261u;
   for (char ch : curSessTitle_) label = (label ^ (unsigned char)ch) * 16777619u;
   for (char ch : cfg_.model) label = (label ^ (unsigned char)ch) * 16777619u;
+  for (char ch : cfg_.thinking) label = (label ^ (unsigned char)ch) * 16777619u;
   sig += label;
   if (sig != lastLayoutSig_) {
     forceFull_ = true;
@@ -3818,6 +4428,11 @@ void App::render() {
     screen_.clearAll();
     forceFull_ = false;
   }
+  // The canvas itself is transparent: cells that carry no glyph keep the
+  // terminal's own background instead of a painted slab of theme black. Only
+  // the prompt card and raised turn cards paint a background. Filling is
+  // diff-aware, so steady-state frames only dirty cells that actually change.
+  screen_.fill(screen_.bounds(), tui::Cell{});
 
   // ---- session browser page (full-screen overlay) --------------------------
   if (sessOpen_) {
@@ -3845,15 +4460,22 @@ void App::render() {
 
   // ---- settings page (full-screen overlay) ---------------------------------
   if (settingsOpen_) {
-    std::string title = " \xE2\x9A\x99 settings";
+    std::string title = " settings";
     std::string fileTag = cfg_.settingsPath.empty() ? " (no settings file)" : " " + cfg_.settingsPath;
     overlayChrome(title, fileTag);
 
-    tui::Rect formBox(1, 2, cols_ - 2, rows_ - 3);
-    settingsForm_.render(screen_, formBox, stDim(), stAssistant(), stBarAccent(),
-                         tui::Style::plain().fg(cGold()).attr(tui::AttrBold, true),
-                         tui::Style::plain().fg(tui::Color::index(240)),
-                         stInputText(), stCursor());
+    // One raised card holds the whole form. Spacing/rails come from the Form;
+    // the rail/marker uses the agent accent so the selected row reads at a glance.
+    int const pad = cols_ < 60 ? 0 : 1;
+    tui::Rect card(pad, 2, cols_ - 2 * pad, rows_ - 3);
+    tui::Cell bg{};
+    bg.st = stCard();
+    screen_.fill(card, bg);
+    tui::Rect formBox(card.x + 1, card.y + 1, card.w - 2, card.h - 2);
+    settingsForm_.render(screen_, formBox, stCardDim(), stCard(), stBarAccent(),
+                         tui::Style::plain().fg(cAgent()).attr(tui::AttrBold, true),
+                         stCardDim(), stInputText().bg(cBgRaised()), stCursor(),
+                         tui::Style::plain().fg(cAgent()).bg(cBgRaised()).attr(tui::AttrBold, true));
 
     // footer hints
     int fy = rows_ - 1;
@@ -3870,70 +4492,21 @@ void App::render() {
     return;  // keep the terminal cursor hidden; the Form draws its own
   }
 
-  // ---- header (title bar) ----
-  // Identity and run state only: the model, session name and usage each live
-  // in exactly one place (the input frame), so nothing is printed twice.
-  std::string title = " \xE2\x97\x88 Ember";
-  std::string mid;
-  std::string right = busy_ ? "\xE2\x97\x8F working" : "\xE2\x97\x8F idle";
-  int rightW = 1 + (int)right.size();
-  int x = 0;
-  screen_.putText(0, 0, title.c_str(), stHeader());
-  x += (int)title.size();
-  screen_.putText(x, 0, mid.c_str(), stHeaderDim());
-  x += (int)mid.size();
-  screen_.putText(x, 0, std::string(std::max(0, cols_ - x - rightW - 1), ' ').c_str(), stHeader());
-  screen_.putText(cols_ - rightW, 0, right.c_str(), busy_ ? stBarBusy() : stHeaderDim());
-
-  // header underline
-  tui::drawFadedRule(screen_, 1, cols_, stRule(), tui::Color::rgb(120, 90, 60),
-                     tui::Color::rgb(60, 60, 30), 20);
-
-  // ---- conversation ----
-  int inpRows = asking() ? 1 : input_.rowCount();
-  if (inpRows > 4) inpRows = 4;
-  // Geometry of the input area, needed before the conversation box so the two
-  // never share a row.
-  tui::Glyphs const g = tui::glyphsFor(caps_);
-  bool const uni = caps_.unicode;
-  bool const framed = rows_ >= 9 && cols_ >= 24;
-  // When framed, the frame's bottom border doubles as the status line, so the
-  // input sits one row lower than the old layout and no separate bar is drawn.
-  int const inBotY = rows_ - 2;
-  int const frameTopY = inBotY - (inpRows - 1) - 1;
-  int const frameBotY = rows_ - 1;
-  input_.setBox(tui::Rect(2, inBotY, framed ? cols_ - 4 : cols_ - 3, 4));
-  int const convoH = framed ? (frameTopY - 2) : (rows_ - 5 - inpRows);
-  tui::Rect convoBox(1, 2, cols_ - 2, std::max(1, convoH));
-  int count = convo_.lineCount();
-  int h = convoBox.h;
-  int first = count - h;
-  if (scrollAnchor_ >= 0) first = scrollAnchor_;
-  int bottom = count - h;
-  if (first > bottom) first = bottom;
-  if (first < 0) first = 0;
-  drawTextView(screen_, convoBox, convo_, first, stAssistant());
-
-  // ---- status pieces (drawn into the frame's bottom border, or into a bar
-  //      when the terminal is too small for a frame) ----
-  std::string status = status_;
-  if (status.empty() && busy_) {
-    static const char* spin = "|/-\\";
-    status = "working " + std::string(1, spin[frame_ % 4]);
-  }
+  // ---- transcript ---------------------------------------------------------
+  // opencode's session view: transcript at the top, prompt card pinned to the
+  // bottom (or, on an empty session, wordmark + prompt centered).
   std::string scrollTag;
-  if (scrollAnchor_ >= 0)
-    scrollTag = " \xE2\x86\x91" + std::to_string(count - h - first) + " ";
   std::string usageTag;
+  std::string ctxTag;
+  std::string status = status_;
+  int count = convo_.lineCount();
   {
     agent::SessionUsage su = agent::snapshotUsage();
-    if (su.turns > 0)
-      usageTag = "  " + std::to_string(su.turns) + (uni ? "轮 " : "t ") +
-                 std::to_string(su.steps) + (uni ? "步 " : "s ") +
+    if (su.turns > 0 && !L.compact)
+      usageTag = "  " + std::to_string(su.turns) + "t " + std::to_string(su.steps) + "s " +
                  agent::formatDuration(su.llmMs) + " " +
                  agent::formatTokens(su.promptTokens + su.completionTokens);
   }
-  std::string ctxTag;
   {
     // Throttled: scanning the whole transcript every frame (and holding
     // msgsMutex_) is wasteful during 60 fps streaming.
@@ -3943,150 +4516,138 @@ void App::render() {
       lastCtxEst_ = agent::estimateMessagesTokens(messages_);
       lastCtxAt_ = nowMs;
     }
-    char cb[32];
-    snprintf(cb, sizeof cb, " ctx %s", agent::formatTokens((int64_t)lastCtxEst_).c_str());
-    ctxTag = cb;
+    if (!L.compact) ctxTag = " ctx " + agent::formatTokens((int64_t)lastCtxEst_);
   }
 
-  // ---- input frame ---------------------------------------------------------
-  //   ╭─ 会话: xxx ───────────────────── model ─╮
-  //   │ ❯ typed text                            │
-  //   ╰─ Enter 发送 · Ctrl+O 会话 · …──── 92x24─╯
-  // Glyphs come from capabilities so a non-UTF8 terminal still gets '+--+'
-  // rather than mojibake, and the labels switch to ASCII there too.
-  auto borderRow = [&](int y, uint32_t lch, uint32_t rch) {
-    if (y < 0 || y >= rows_ || cols_ < 10) return;
-    screen_.put(0, y, lch, stRule());
-    screen_.put(cols_ - 1, y, rch, stRule());
-    for (int c = 1; c < cols_ - 1; c++) screen_.put(c, y, (uint32_t)g.hLine, stRule());
-  };
-  auto borderLabel = [&](int y, std::string left, std::string right) {
-    int room = cols_ - 4;
-    if (!left.empty()) {
-      left = trimDisplay(" " + left, room);
-      screen_.putText(1, y, left.c_str(), stBarAccent());
-      room -= displayWidth(left) + 1;
-    }
-    if (!right.empty() && room > 3) {
-      right = trimDisplay(" " + right, room);
-      screen_.putText(cols_ - 2 - (int)displayWidth(right), y, right.c_str(), stHeaderDim());
-    }
-  };
-  // Key/description pairs so the shortcut reads brighter than its explanation.
-  auto hintPairs = [&](int y, std::vector<std::pair<std::string, std::string>> const& items,
-                       int xMax) {
-    int x = 2;  // one column of breathing room after the corner glyph
-    int const sep = 3;  // " · " or " | "
-    for (size_t i = 0; i < items.size(); i++) {
-      std::string const& k = items[i].first;
-      std::string const& d = items[i].second;
-      int need = displayWidth(k) + displayWidth(d) + (i + 1 < items.size() ? sep : 0);
-      if (x + need > xMax) {
-        std::string more = uni ? "…" : ">";
-        if (x + displayWidth(more) <= xMax) screen_.putText(x, y, more.c_str(), stDim());
-        return;
-      }
-      screen_.putText(x, y, k.c_str(), stPrompt());
-      x += displayWidth(k);
-      screen_.putText(x, y, d.c_str(), stDim());
-      x += displayWidth(d);
-      if (i + 1 < items.size()) {
-        std::string s = uni ? " \xC2\xB7 " : " | ";
-        screen_.putText(x, y, s.c_str(), stRule());
-        x += displayWidth(s);
-      }
-    }
-  };
-
-  if (framed) {
-    borderRow(frameTopY, g.tlR, g.trR);
-    for (int r = frameTopY + 1; r <= inBotY; r++) {
-      if (r < 0 || r >= rows_) continue;
-      screen_.put(0, r, (uint32_t)g.vLine, stRule());
-      screen_.put(cols_ - 1, r, (uint32_t)g.vLine, stRule());
-    }
-    std::string sessTag;
-    if (asking()) {
-      std::lock_guard lk(askMutex_);
-      sessTag = askQuestion_;
-    } else if (!curSessTitle_.empty()) {
-      sessTag = curSessTitle_;
-    } else if (!curSessId_.empty()) {
-      sessTag = curSessId_;
-    } else {
-      sessTag = uni ? "新会话" : "new session";
-    }
-    // The model gets exactly one home: the right end of the frame's top edge.
-    // The thinking level rides along there, and only when it is not auto.
-    std::string thinkTag = cfg_.thinking == "auto"
-                               ? std::string()
-                               : " [think:" + cfg_.thinking + "]";
-    borderLabel(frameTopY, sessTag,
-                "\xE2\x97\x8F " + cfg_.model + thinkTag +
-                    (cfg_.jsonMode ? " [json]" : "") + ctxTag);
-    borderRow(frameBotY, g.blR, g.brR);
-    std::string const foot = " " + buildTag();
-    // A transient message (or scrollback/usage) outranks the key hints; the
-    // hints are always there, the news is not.
-    std::string announce = status + scrollTag + usageTag;
-    if (announce.empty()) {
-      hintPairs(frameBotY,
-                asking()
-                    ? std::vector<std::pair<std::string, std::string>>{
-                          {"Enter", uni ? " 回答" : " answer"},
-                          {"Esc", uni ? " 取消" : " cancel"}}
-                    : std::vector<std::pair<std::string, std::string>>{
-                          {"Enter", uni ? " 发送" : " send"},
-                          {"/help", uni ? " 命令" : " cmds"},
-                          {"Ctrl+P", uni ? " 面板" : " palette"},
-                          {"Ctrl+O", uni ? " 会话" : " sessions"},
-                          {"Ctrl+G", uni ? " 下一个" : " next"},
-                          {"Esc", uni ? " 清空" : " clear"}},
-                cols_ - 2 - displayWidth(foot) - 1);
-      borderLabel(frameBotY, "", buildTag());
-    } else {
-      borderLabel(frameBotY, announce, buildTag());
-    }
+  if (!L.home) {
+    int const top = L.compact ? 0 : 1;
+    int ch = L.compact ? std::max(1, L.padTop) : std::max(1, L.padTop - top - 1);
+    tui::Rect convoBox(L.x, top, L.w, ch);
+    int first = count - ch;
+    if (scrollAnchor_ >= 0) first = scrollAnchor_;
+    int bottom = count - ch;
+    if (first > bottom) first = bottom;
+    if (first < 0) first = 0;
+    if (scrollAnchor_ >= 0)
+      scrollTag = " \xE2\x86\x91" + std::to_string(count - ch - first) + " ";
+    drawTextView(screen_, convoBox, convo_, first, stAssistant());
   } else {
-    // Small terminal: spend the rows on content, not chrome.
-    int divideY = rows_ - 3 - inpRows;
-    if (divideY >= 2 && divideY < rows_) {
-      for (int c = 0; c < cols_; c++) screen_.put(c, divideY, (uint32_t)g.hLine, stRule());
-    }
-    int askY = rows_ - 2 - inpRows;
-    if (asking()) {
-      std::lock_guard lk(askMutex_);
-      std::string line = trimDisplay(askQuestion_, cols_ - 4);
-      screen_.putText(1, askY, line.c_str(), stPrompt());
-    } else {
-      std::string hint = uni ? "Enter 发送 · /help · Ctrl+P · Ctrl+O · Ctrl+G"
-                             : "Enter send /help Ctrl+P Ctrl+O Ctrl+G";
-      screen_.putText(1, askY, trimDisplay(hint, cols_ - 2).c_str(), stDim());
-    }
+    drawHomeLogo(L.x, L.w, L.padTop - 2);
   }
 
-  input_.render(screen_, "\xE2\x9D\xAF ", stPrompt(), stInputText(), stCursor());
-  drawCommandSuggest();
+  // ---- prompt card --------------------------------------------------------
+  bool const uni = caps_.unicode;
+  std::string thinkTag =
+      cfg_.thinking == "auto" ? std::string() : " [think:" + cfg_.thinking + "]";
+  std::string askText;
+  if (asking()) {
+    std::lock_guard lk(askMutex_);
+    askText = askQuestion_;
+  }
 
-  // ---- status bar (only when there is no frame to carry it) -----------
-  if (!framed) {
-    int sy = rows_ - 1;
-    if (sy >= 0) {
-      for (int c = 0; c < cols_; c++) screen_.put(c, sy, 0, stBarBase());
-      int sxx = 1;
-      auto put = [&](std::string const& t, tui::Style st) {
-        if (sxx >= cols_ - 1) return;
-        screen_.putText(sxx, sy, t.c_str(), st);
-        sxx += (int)t.size();
-      };
-      put(" \xE2\x97\x8F " + cfg_.model + (cfg_.jsonMode ? " [json]" : "") + " ",
-          busy_ ? stBarBusy() : stBarAccent());
-      put(status + scrollTag + usageTag, stBarBase());
-      put(ctxTag, stBarBase());
-      std::string const right = buildTag();
-      put(std::string(std::max(0, cols_ - sxx - (int)right.size() - 2), ' '), stBarBase());
-      put(right, stBarBase());
+  int const railX = L.x;
+  int const textX = L.compact ? L.x + 2 : L.x + 3;
+  int textW = L.w - (textX - L.x) - (L.compact ? 1 : 2);
+  if (textW < 2) textW = 2;
+  int const inputFirst = L.compact ? L.padTop : L.padTop + 1;
+  input_.setBox(tui::Rect(textX, inputFirst, textW, L.inpRows));
+
+  // The prompt's hint line: the pending question wins, then opencode's
+  // placeholder. Shared by both layouts so the compact terminal is not left
+  // with an empty rail.
+  std::string placeholder;
+  if (asking())
+    placeholder = trimDisplay(askText, textW);
+  else if (input_.text().empty())
+    placeholder = uni ? "Ask anything\xE2\x80\xA6" : "Ask anything...";
+
+  if (L.compact) {
+    for (int r = 0; r < L.inpRows; r++) {
+      int y = L.padTop + r;
+      tui::Cell cell;
+      cell.st = tui::Style::plain().bg(cBgPrompt());
+      screen_.fill(tui::Rect(0, y, cols_, 1), cell);
+      screen_.put(0, y, uni ? 0x2503 : '|', stRailPrompt());
     }
+    std::string s = status.empty() ? std::string() : status;
+    if (!s.empty() && L.padTop > 0) {
+      s = trimDisplay(s + scrollTag, cols_ - 1);
+      screen_.putText(1, L.padTop - 1, s.c_str(), stDim());
+    }
+    input_.render(screen_, "", stPromptCard(), stInputText().bg(cBgPrompt()),
+                  tui::Style::plain().fg(cBgPrompt()).bg(cTextBase()),
+                  placeholder.c_str(), stPromptDim());
+    drawCommandSuggest();
+  } else {
+    // Card body: padding row through metadata row share one background.
+    for (int y = L.padTop; y <= L.metaY && y < rows_; y++) {
+      tui::Cell cell;
+      cell.st = tui::Style::plain().bg(cBgPrompt());
+      screen_.fill(tui::Rect(L.x, y, L.w, 1), cell);
+      screen_.put(railX, y, uni ? 0x2503 : '|', stRailPrompt());
+    }
+    // Input, with opencode's placeholder while the buffer is empty.
+    input_.render(screen_, "", stPromptCard(), stInputText().bg(cBgPrompt()),
+                  tui::Style::plain().fg(cBgPrompt()).bg(cTextBase()),
+                  placeholder.c_str(), stPromptDim());
+
+    // Metadata row, aligned with the input text: "Build · model provider".
+    int mx = textX;
+    int room = L.x + L.w - 2 - mx;
+    auto seg = [&](std::string const& s, tui::Style st) {
+      if (room <= 0 || s.empty()) return;
+      std::string t = trimDisplay(s, room);
+      screen_.putText(mx, L.metaY, t.c_str(), st);
+      mx += displayWidth(t);
+      room -= displayWidth(t);
+    };
+    seg("Build", tui::Style::plain().fg(cAgent()).bg(cBgPrompt()));
+    seg(" \xC2\xB7 ", stPromptDim());
+    seg(cfg_.model, stPromptCard());
+    std::string prov = providerLabel();
+    if (!prov.empty()) seg(" " + prov, stPromptDim());
+    if (!thinkTag.empty())
+      seg(thinkTag, tui::Style::plain().fg(cGold()).bg(cBgPrompt()).attr(tui::AttrBold, true));
+    if (cfg_.jsonMode) seg(" [json]", stPromptDim());
+    seg(ctxTag, stPromptDim());
+
+    // Bottom cap: a half-height shadow row, exactly like opencode's prompt.
+    // Palette themes ("terminal") leave the canvas at the terminal's own
+    // background, so there is no card color to cast a shadow with.
+    if (L.capY >= 0 && L.capY < rows_ && cBgPrompt().mode() != 0) {
+      screen_.put(railX, L.capY, uni ? 0x2579 : '|',
+                  tui::Style::plain().fg(cBgPrompt()));
+      for (int c = L.x + 1; c < L.x + L.w && c < cols_; c++)
+        screen_.put(c, L.capY, uni ? 0x2580 : ' ', tui::Style::plain().fg(cBgPrompt()));
+    }
+
+    // Footer: location or transient status on the left, build tag on the right.
+    if (L.footerY >= 0 && L.footerY < rows_) {
+      std::string left = status;
+      if (left.empty() && busy_) {
+        std::string glyph;
+        if (uni) {
+          static char const* frames[] = {"\xE2\xA0\x8B", "\xE2\xA0\x99", "\xE2\xA0\xB9",
+                                         "\xE2\xA0\xB8", "\xE2\xA0\xBC", "\xE2\xA0\xB4",
+                                         "\xE2\xA0\xA6", "\xE2\xA0\xA7"};
+          glyph = frames[frame_ % 8];
+        } else {
+          static char const* ascii = "|/-\\";
+          glyph = std::string(1, ascii[frame_ % 4]);
+        }
+        left = glyph + " working";
+      }
+      if (left.empty())
+        left = asking() ? std::string("Enter answer \xC2\xB7 Esc cancel") : cwdLabel();
+      left += scrollTag + usageTag;
+      int const rightW = (int)displayWidth(buildTag());
+      int maxLeft = L.w - rightW - 2;
+      if (maxLeft < 4) maxLeft = 4;
+      screen_.putText(L.x, L.footerY, trimDisplay(left, maxLeft).c_str(), stDim());
+      if (rightW + 1 < L.w)
+        screen_.putText(L.x + L.w - rightW, L.footerY, buildTag().c_str(), stDim());
+    }
+    drawCommandSuggest();
   }
 
 
@@ -4104,6 +4665,7 @@ void App::render() {
     int n = snprintf(tmp, sizeof tmp, "\x1b[%d;%dH", input_.cursorScreenY() + 1,
                      input_.cursorScreenX() + 1);
     tui::platform::writeAll(tmp, (size_t)n);
+    renderer_.noteCursor(input_.cursorScreenX(), input_.cursorScreenY());
   }
   tui::platform::showCursor();
 }
@@ -4140,481 +4702,6 @@ void App::render() {
 // exactly the TUI's; only the presentation differs (drainEvents serializes
 // instead of drawing).
 // ---------------------------------------------------------------------------
-namespace {
-
-struct ServeInbox {
-  std::mutex mutex;
-  std::vector<std::string> lines;
-  std::atomic<bool> eof{false};
-};
-
-void serveEmitStreamEvent(StreamEvent const& ev) {
-  switch (ev.kind) {
-    case StreamKind::Delta:
-      serveEmit([&] {
-        mini::Value o = serveEvent("delta");
-        o.set("text", mini::Value::makeString(ev.text));
-        return o;
-      }());
-      break;
-    case StreamKind::Reasoning:
-      serveEmit([&] {
-        mini::Value o = serveEvent("reasoning");
-        o.set("text", mini::Value::makeString(ev.text));
-        return o;
-      }());
-      break;
-    case StreamKind::ToolCall:
-      serveEmit([&] {
-        mini::Value o = serveEvent("tool_call");
-        o.set("name", mini::Value::makeString(ev.toolName));
-        o.set("args", mini::Value::makeString(ev.toolArgs));
-        return o;
-      }());
-      break;
-    case StreamKind::ToolResult:
-      serveEmit([&] {
-        mini::Value o = serveEvent("tool_result");
-        o.set("name", mini::Value::makeString(ev.toolName));
-        o.set("result", mini::Value::makeString(ev.toolResult));
-        return o;
-      }());
-      break;
-    case StreamKind::Error:
-      serveEmit([&] {
-        mini::Value o = serveEvent("error");
-        o.set("message", mini::Value::makeString(ev.error.empty() ? "request failed" : ev.error));
-        return o;
-      }());
-      break;
-    case StreamKind::Models:
-      serveEmit([&] {
-        mini::Value o = serveEvent("models");
-        o.set("text", mini::Value::makeString(ev.text));
-        o.set("rc", mini::Value::makeInt(ev.turnRc));
-        return o;
-      }());
-      break;
-    case StreamKind::Background:
-      serveEmit([&] {
-        mini::Value o = serveEvent("background");
-        o.set("text", mini::Value::makeString(ev.text));
-        return o;
-      }());
-      break;
-    case StreamKind::TurnComplete: {
-      serveEmit([&] {
-        mini::Value o = serveEvent("turn_end");
-        o.set("rc", mini::Value::makeInt(ev.turnRc));
-        return o;
-      }());
-      // the usage event follows from runServe(), which can see cfg_ / messages_
-      break;
-    }
-    case StreamKind::Done:
-      break;
-  }
-}
-
-std::string serveStringField(mini::Value const& v, char const* key) {
-  mini::Value const* f = v.get(key);
-  return (f && f->type == mini::Value::String) ? f->s : std::string();
-}
-
-void serveEmitError(std::string const& message) {
-  mini::Value o = serveEvent("error");
-  o.set("message", mini::Value::makeString(message));
-  serveEmit(o);
-}
-
-}  // namespace
-
-// Usage event for --serve. Lives here (not with the other serve emitters) because
-// the context occupancy and the cost need cfg_ and messages_, which only App sees.
-// Money crosses the wire as integer micro-USD: no float noise in the NDJSON.
-void App::serveEmitUsage() {
-  agent::SessionUsage const u = agent::snapshotUsage();
-  double const cost = agent::estimateCostUsd(u, cfg_.costInPerM, cfg_.costOutPerM);
-  mini::Value o = serveEvent("usage");
-  o.set("turns", mini::Value::makeInt(u.turns));
-  o.set("steps", mini::Value::makeInt(u.steps));
-  o.set("llmMs", mini::Value::makeInt(u.llmMs));
-  o.set("toolMs", mini::Value::makeInt(u.toolMs));
-  o.set("promptTokens", mini::Value::makeInt(u.promptTokens));
-  o.set("completionTokens", mini::Value::makeInt(u.completionTokens));
-  o.set("cachedTokens", mini::Value::makeInt(u.cachedTokens));
-  o.set("ctxTokens", mini::Value::makeInt((int64_t)agent::estimateMessagesTokens(messages_)));
-  o.set("ctxBudget", mini::Value::makeInt((int64_t)cfg_.budgetTokens));
-  o.set("costMicroUsd", mini::Value::makeInt((int64_t)(cost * 1e6 + 0.5)));
-  o.set("costBudgetMicroUsd", mini::Value::makeInt((int64_t)(cfg_.costBudgetUsd * 1e6 + 0.5)));
-  serveEmit(o);
-}
-
-// The status line is the TUI's only feedback channel; in serve mode it becomes
-// a "notice" event, which is what makes every existing slash command speak back
-// through --serve without reimplementing its message text here.
-void App::setStatus(std::string const& s) {
-  status_ = s;
-  if (!cfg_.serveMode || s.empty()) return;
-  mini::Value o = serveEvent("notice");
-  o.set("text", mini::Value::makeString(s));
-  serveEmit(o);
-}
-
-// Everything the shell chrome shows: which model/provider connection is live,
-// how thinking is spelled on the wire, where files resolve, session identity.
-void App::serveEmitState() {
-  ChatOptions probe;
-  probe.model = cfg_.model;
-  applyThinking(probe);
-  std::string const style = thinkingStyleFromString(probe.thinkingStyle);
-  std::string workspace;
-  if (cfg_.activeWorkspace >= 0 &&
-      (size_t)cfg_.activeWorkspace < cfg_.workspaces.size())
-    workspace = cfg_.workspaces[(size_t)cfg_.activeWorkspace];
-  std::error_code ec;
-  mini::Value o = serveEvent("state");
-  o.set("version", mini::Value::makeString(kVersion));
-  o.set("model", mini::Value::makeString(cfg_.model));
-  o.set("thinking", mini::Value::makeString(cfg_.thinking));
-  o.set("thinkingStyle", mini::Value::makeString(style));
-  o.set("thinkingBinary", mini::Value::makeBool(thinkingStyleIsBinary(style)));
-  o.set("mode", mini::Value::makeString(cfg_.mode));
-  o.set("jsonMode", mini::Value::makeBool(cfg_.jsonMode));
-  o.set("cwd", mini::Value::makeString(std::filesystem::current_path(ec).string()));
-  o.set("sessionDir", mini::Value::makeString(cfg_.sessionDir));
-  o.set("sessionId", mini::Value::makeString(curSessId_));
-  o.set("sessionTitle", mini::Value::makeString(curSessTitle_));
-  o.set("ctxBudget", mini::Value::makeInt((int64_t)cfg_.budgetTokens));
-  o.set("costBudgetMicroUsd",
-        mini::Value::makeInt((int64_t)(cfg_.costBudgetUsd * 1e6 + 0.5)));
-  o.set("workspace", mini::Value::makeString(workspace));
-  o.set("workspaceGuard", mini::Value::makeBool(cfg_.workspaceGuard));
-  o.set("busy", mini::Value::makeBool(busy_.load()));
-  serveEmit(o);
-}
-
-void App::serveEmitSessions() {
-  if (cfg_.sessionDir.empty()) {
-    serveEmitError("multi-session disabled (no session dir)");
-    return;
-  }
-  refreshSessList();
-  mini::Value list = mini::Value::makeArray();
-  for (auto const& s : sessVisible_) {
-    mini::Value row = mini::Value::makeObject();
-    row.set("id", mini::Value::makeString(s.id));
-    row.set("title", mini::Value::makeString(s.title));
-    row.set("model", mini::Value::makeString(s.model));
-    row.set("msgCount", mini::Value::makeInt(s.msgCount));
-    row.set("savedAt", mini::Value::makeInt(s.savedAt));
-    row.set("current", mini::Value::makeBool(s.id == curSessId_));
-    list.arr.push_back(row);
-  }
-  mini::Value o = serveEvent("sessions");
-  o.set("dir", mini::Value::makeString(cfg_.sessionDir));
-  o.set("list", list);
-  serveEmit(o);
-}
-
-void App::serveEmitModelList() {
-  std::vector<std::string> const choices = modelChoices();
-  // A /model fetch from the endpoint is not grouped, so it carries no group name.
-  std::vector<std::string> const pool =
-      !choices.empty() ? choices : modelList_;
-  mini::Value list = mini::Value::makeArray();
-  for (auto const& m : pool) {
-    mini::Value row = mini::Value::makeObject();
-    std::string group, provider = "default";
-    for (auto const& g : cfg_.groups) {
-      if (std::find(g.models.begin(), g.models.end(), m) == g.models.end()) continue;
-      group = g.name;
-      provider = g.provider.empty() ? "default" : g.provider;
-      break;
-    }
-    row.set("name", mini::Value::makeString(m));
-    row.set("group", mini::Value::makeString(group));
-    row.set("provider", mini::Value::makeString(provider));
-    row.set("current", mini::Value::makeBool(m == cfg_.model));
-    list.arr.push_back(row);
-  }
-  mini::Value o = serveEvent("model_list");
-  o.set("list", list);
-  o.set("source",
-        mini::Value::makeString(choices.empty() ? "fetched" : "settings"));
-  serveEmit(o);
-}
-
-void App::serveEmitWorkspaces() {
-  mini::Value list = mini::Value::makeArray();
-  for (size_t i = 0; i < cfg_.workspaces.size(); i++) {
-    mini::Value row = mini::Value::makeObject();
-    row.set("index", mini::Value::makeInt((int64_t)i));
-    row.set("path", mini::Value::makeString(cfg_.workspaces[i]));
-    row.set("current", mini::Value::makeBool((int)i == cfg_.activeWorkspace));
-    list.arr.push_back(row);
-  }
-  mini::Value o = serveEvent("workspaces");
-  o.set("list", list);
-  o.set("active", mini::Value::makeInt(cfg_.activeWorkspace));
-  o.set("guard", mini::Value::makeBool(cfg_.workspaceGuard));
-  serveEmit(o);
-}
-
-// Replay of the live conversation, so switching sessions in the GUI shows what
-// is actually in messages_ rather than an empty transcript.
-void App::serveEmitHistory() {
-  std::vector<Message> snapshot;
-  {
-    std::lock_guard lk(msgsMutex_);
-    snapshot = messages_;
-  }
-  mini::Value list = mini::Value::makeArray();
-  for (auto const& m : snapshot) {
-    if (m.role == "user" && !m.content.empty()) {
-      mini::Value row = mini::Value::makeObject();
-      row.set("kind", mini::Value::makeString("user"));
-      row.set("text", mini::Value::makeString(m.content));
-      list.arr.push_back(row);
-      continue;
-    }
-    if (m.role == "assistant") {
-      if (!m.content.empty()) {
-        mini::Value row = mini::Value::makeObject();
-        row.set("kind", mini::Value::makeString("assistant"));
-        row.set("text", mini::Value::makeString(m.content));
-        list.arr.push_back(row);
-      }
-      for (auto const& tc : m.toolCalls) {
-        mini::Value row = mini::Value::makeObject();
-        row.set("kind", mini::Value::makeString("tool"));
-        row.set("id", mini::Value::makeString(tc.id));
-        row.set("name", mini::Value::makeString(tc.name));
-        row.set("args", mini::Value::makeString(tc.arguments));
-        list.arr.push_back(row);
-      }
-      continue;
-    }
-    if (m.role == "tool") {
-      mini::Value row = mini::Value::makeObject();
-      row.set("kind", mini::Value::makeString("tool_result"));
-      row.set("id", mini::Value::makeString(m.toolCallId));
-      row.set("result", mini::Value::makeString(m.content));
-      list.arr.push_back(row);
-    }
-  }
-  mini::Value o = serveEvent("history");
-  o.set("list", list);
-  serveEmit(o);
-}
-
-// /new: start a fresh session and tell the frontend to drop its transcript.
-void App::serveNewSession() {
-  if (busy_) {
-    serveEmitError("a turn is running; start a new session when it finishes");
-    return;
-  }
-  newSessionNow();
-  serveEmitSessions();
-  serveEmitState();
-  serveEmit(serveEvent("clear"));
-}
-
-void App::serveClearTranscript() {
-  runCommand("/clear");
-  serveEmit(serveEvent("clear"));
-}
-
-// Every key here maps onto the slash command that already owns the logic:
-// validation, settings save and the provider switch all stay single-sourced.
-void App::serveSet(std::string const& key, std::string const& value) {
-  if (key == "thinking") {
-    runCommand("/think " + value);
-  } else if (key == "model") {
-    runCommand("/model " + value);
-  } else if (key == "mode") {
-    runCommand("/mode " + value);
-  } else if (key == "workspace") {
-    runCommand("/ws use " + value);
-    serveEmitWorkspaces();  // the list carries which row is active
-  } else if (key == "json") {
-    bool const want = (value == "on" || value == "true" || value == "1");
-    if (want != cfg_.jsonMode) runCommand("/json");  // /json only toggles
-  } else {
-    serveEmitError("unknown set key: " + key);
-    return;
-  }
-  serveEmitState();
-}
-
-int App::runServe() {
-  auto inbox = std::make_shared<ServeInbox>();
-  // Blocking stdin reads must not stall the event pump, so lines go through a
-  // queue. Detached: getline cannot be interrupted portably, and the process
-  // exits right after the loop, which reclaims it.
-  std::thread reader([inbox] {
-    std::string line;
-    while (std::getline(std::cin, line)) {
-      std::lock_guard lk(inbox->mutex);
-      if (inbox->lines.size() >= 1024) continue;  // runaway frontend: drop, don't grow
-      inbox->lines.push_back(std::move(line));
-    }
-    inbox->eof = true;
-  });
-  reader.detach();
-
-  {
-    std::error_code ec;
-    mini::Value hello = serveEvent("ready");
-    hello.set("version", mini::Value::makeString(kVersion));
-    hello.set("model", mini::Value::makeString(cfg_.model));
-    hello.set("mode", mini::Value::makeString(cfg_.mode));
-    hello.set("cwd", mini::Value::makeString(std::filesystem::current_path(ec).string()));
-    hello.set("session", mini::Value::makeString(
-                             cfg_.sessionPath.empty() ? cfg_.sessionDir : cfg_.sessionPath));
-    // budgets travel with the handshake so the frontend can draw the rings
-    // before the first turn finishes
-    hello.set("ctxBudget", mini::Value::makeInt((int64_t)cfg_.budgetTokens));
-    hello.set("costBudgetMicroUsd", mini::Value::makeInt((int64_t)(cfg_.costBudgetUsd * 1e6 + 0.5)));
-    serveEmit(hello);
-    // "ready" carries the model but not how thinking is spelled on the wire,
-    // the live session or the workspace, so the full state follows immediately.
-    // The resumed conversation follows too: init() may have loaded a session,
-    // and an empty transcript would misrepresent that to the frontend.
-    serveEmitState();
-    serveEmitHistory();
-  }
-
-  for (;;) {
-    std::vector<StreamEvent> evs;
-    drainEvents(&evs);
-    for (auto const& ev : evs) {
-      serveEmitStreamEvent(ev);
-      if (ev.kind == StreamKind::TurnComplete) serveEmitUsage();
-    }
-
-    std::string line;
-    bool haveLine = false;
-    {
-      std::lock_guard lk(inbox->mutex);
-      if (!inbox->lines.empty()) {
-        line = std::move(inbox->lines.front());
-        inbox->lines.erase(inbox->lines.begin());
-        haveLine = true;
-      }
-    }
-
-    bool quit = false;
-    if (haveLine) {
-      mini::Value cmd = mini::parse(line);
-      std::string const type = serveStringField(cmd, "type");
-      if (type == "prompt") {
-        std::string const text = serveStringField(cmd, "text");
-        if (text.empty()) {
-          serveEmitError("prompt without text");
-        } else if (busy_) {
-          serveEmitError("a turn is already running");
-        } else {
-          startTurn(text);
-        }
-      } else if (type == "answer") {
-        {
-          std::lock_guard lk(askMutex_);
-          askAnswer_ = serveStringField(cmd, "text");
-          askAnswered_ = true;
-        }
-        askCv_.notify_all();
-      } else if (type == "shutdown") {
-        quit = true;
-      } else if (type == "command") {
-        std::string const text = serveStringField(cmd, "text");
-        if (text.size() < 2 || text[0] != '/') {
-          serveEmitError("command must start with / (got: " + text + ")");
-        } else if (text == "/sessions" || text == "/ls") {
-          serveEmitSessions();  // the TUI opens a browser; the GUI wants the list
-        } else if (text == "/usage" || text == "/cost") {
-          serveEmitUsage();
-        } else if (text == "/model" || text == "/models") {
-          serveEmitModelList();
-        } else if (text == "/new") {
-          serveNewSession();
-        } else if (text == "/clear") {
-          serveClearTranscript();
-        } else {
-          submit(text);
-          // Any command may move model / thinking / mode / workspace, so the
-          // shell re-reads state after each one; /ws also refreshes the list.
-          if (text.rfind("/ws", 0) == 0) serveEmitWorkspaces();
-          serveEmitState();
-        }
-      } else if (type == "commands") {
-        serveEmitCommands();
-      } else if (type == "set") {
-        serveSet(serveStringField(cmd, "key"), serveStringField(cmd, "value"));
-      } else if (type == "state") {
-        serveEmitState();
-      } else if (type == "models") {
-        serveEmitModelList();
-      } else if (type == "sessions") {
-        serveEmitSessions();
-      } else if (type == "session") {
-        std::string const id = serveStringField(cmd, "id");
-        if (busy_) {
-          serveEmitError("a turn is running; switch sessions when it finishes");
-        } else if (id.empty()) {
-          serveEmitError("session without id");
-        } else {
-          serveEmitSessions();  // refills sessVisible_, which switchSession indexes
-          int idx = -1;
-          for (size_t i = 0; i < sessVisible_.size(); i++) {
-            if (sessVisible_[i].id == id) { idx = (int)i; break; }
-          }
-          if (idx < 0) {
-            serveEmitError("no such session: " + id);
-          } else {
-            switchSession(idx);
-            serveEmitState();
-            serveEmitHistory();
-          }
-        }
-      } else if (type == "new_session") {
-        serveNewSession();
-      } else if (type == "workspaces") {
-        serveEmitWorkspaces();
-      } else if (type == "commands") {
-        serveEmitCommands();
-      } else if (type == "history") {
-        serveEmitHistory();
-      } else if (type == "usage") {
-        serveEmitUsage();
-      } else if (type == "compact") {
-        runCommand("/compact");
-      } else if (type == "clear") {
-        serveClearTranscript();
-      } else if (!type.empty()) {
-        serveEmitError("unknown command: " + type);
-      } else {
-        serveEmitError("command without a type field");
-      }
-    }
-
-    bool inboxEmpty = false;
-    {
-      std::lock_guard lk(inbox->mutex);
-      inboxEmpty = inbox->lines.empty();
-    }
-    // Exit on an explicit shutdown, or when the host closed stdin and no turn
-    // is in flight.
-    if (quit || (inbox->eof && inboxEmpty && !busy_)) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(8));
-  }
-
-  // A shutdown mid-turn must not hang the exit: the process teardown reclaims
-  // the worker, but a finished turn still gets its session saved.
-  if (!busy_ && worker_.joinable()) worker_.join();
-  persistSession(true);
-  return 0;
-}
 
 int App::run() {
   if (!tui::platform::enterRaw()) return 1;
@@ -4656,7 +4743,10 @@ int App::run() {
     bool busyWas = busy_;
     bool hadEvents = drainEvents();
     bool animating = busy_ || busyWas;
-    if (hadEvents || animating) {
+    // forceFull_ is set by a resize: the terminal changed shape and the old
+    // cells no longer describe the window, so repaint even when no event woke
+    // the loop (POSIX delivers SIGWINCH, which is not an input event).
+    if (hadEvents || animating || forceFull_) {
       render();
       lastFrame = now;
     }
