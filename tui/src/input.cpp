@@ -12,6 +12,8 @@ void InputParser::reset() {
   altBuf_.clear();
   pasteBuf_.clear();
   utfBuf_.clear();
+  utfNeed_ = 0;
+  x10n_ = 0;
   pendingEsc_ = false;
 }
 
@@ -51,6 +53,25 @@ void InputParser::feed(uint8_t const* data, size_t n) {
 
     switch (st_) {
       case St::Text: {
+        // Finish a UTF-8 sequence that started in an earlier feed() call: a
+        // sequence split by the reader must not degrade to U+FFFD + garbage.
+        if (utfNeed_ > 0) {
+          if ((b & 0xC0) == 0x80) {
+            utfBuf_.push_back((char)b);
+            if (--utfNeed_ > 0) break;
+            size_t con = 0;
+            uint32_t cp = utf8Decode(utfBuf_.data(), utfBuf_.size(), con);
+            utfBuf_.clear();
+            pushKey(cp, false, false, false);
+            break;
+          }
+          // Broken sequence (continuation expected, got something else):
+          // emit U+FFFD for what we had, then reprocess b below as a new lead.
+          size_t con = 0;
+          pushKey(utf8Decode(utfBuf_.data(), utfBuf_.size(), con), false, false, false);
+          utfBuf_.clear();
+          utfNeed_ = 0;
+        }
         if (b == 0x1B) {
           st_ = St::Esc;
           pendingEsc_ = true;
@@ -65,22 +86,22 @@ void InputParser::feed(uint8_t const* data, size_t n) {
           break;
         }
         // UTF-8 lead or ASCII
-        utfBuf_.clear();
-        utfBuf_.push_back((char)b);
-        if (utf8SeqLen(b) == 1) {
+        size_t len = utf8SeqLen(b);
+        if (len <= 1) {
           pushKey(b, false, false, false);
-        } else {
-          // wait for continuation bytes; collect in a simple inline way
-          size_t len = utf8SeqLen(b);
-          size_t have = 1;
-          while (have < len && k + 1 < n) {
-            utfBuf_.push_back((char)data[++k]);
-            have++;
-          }
-          size_t con = 0;
-          uint32_t cp = utf8Decode(utfBuf_.data(), utfBuf_.size(), con);
-          pushKey(cp, false, false, false);
+          break;
         }
+        if (k + len > n) {
+          // Sequence continues in the next feed(): park it.
+          utfBuf_.assign(1, (char)b);
+          utfNeed_ = (int)len - 1;
+          break;
+        }
+        // Complete within this buffer.
+        size_t con = 0;
+        uint32_t cp = utf8Decode((char const*)data + k, len, con);
+        k += len - 1;
+        pushKey(cp, false, false, false);
         break;
       }
 
@@ -89,7 +110,6 @@ void InputParser::feed(uint8_t const* data, size_t n) {
           st_ = St::CSI;
           buf_.clear();
           nParams_ = 0;
-          haveSemi_ = false;
           sgr_ = false;
           for (auto& p : params_) p = 0;
           break;
@@ -147,8 +167,11 @@ void InputParser::feed(uint8_t const* data, size_t n) {
           if (b == 'M' && sgr_) { parseSgrMouse(); st_ = St::Text; break; }
           if (b == 'm' || b == 'R' || b == 'n') { st_ = St::Text; break; }
           if (b == 'M') {
-            if (mouseEnabled_) parseSgrMouse();
-            st_ = St::Text;
+            // Without the '<' prefix this is X10 encoding: three more bytes
+            // (Cb;x+32;y+32) follow. They are consumed even when mouse is
+            // disabled — leaving them in the stream would emit garbage keys.
+            st_ = St::X10;
+            x10n_ = 0;
             break;
           }
           dispatchCsi();
@@ -157,6 +180,18 @@ void InputParser::feed(uint8_t const* data, size_t n) {
         }
         // unexpected byte: bail to text
         st_ = St::Text;
+        break;
+      }
+
+      case St::X10: {
+        x10buf_[x10n_++] = b;
+        if (x10n_ < 3) break;
+        st_ = St::Text;
+        // X10: Cb/x/y are each encoded +32, coordinates are 1-based already.
+        int cb = (int)x10buf_[0] - 32;
+        int cx = (int)x10buf_[1] - 32;
+        int cy = (int)x10buf_[2] - 32;
+        if (mouseEnabled_) emitMouse(cb, cx, cy);
         break;
       }
 
@@ -226,6 +261,18 @@ void InputParser::dispatchCsi() {
     case 'H': pushKey(KeyHome, ctrl, alt, shift); break;
     case 'F': pushKey(KeyEnd, ctrl, alt, shift); break;
     case 'Z': pushKey(KeyBackTab, false, false, true); break;
+    case 'I': {  // CSI I — focus gained (terminal in focus-tracking mode ?1004)
+      Event ev;
+      ev.type = EventType::FocusIn;
+      push(std::move(ev));
+      break;
+    }
+    case 'O': {  // CSI O — focus lost
+      Event ev;
+      ev.type = EventType::FocusOut;
+      push(std::move(ev));
+      break;
+    }
     case 't':
       if (n == 8) {  // CSI 8;<rows>;<cols>t terminal resize report
         Event ev;
@@ -312,17 +359,22 @@ void InputParser::decodeKitty(int code, int mod) {
 
 void InputParser::parseSgrMouse() {
   // xterm SGR: ESC[<btn;x;yM (press/drag) / ESC[<btn;x;ym (release).
-  //   bit0-1 button number; 3 = release; 4 shift, 8 alt, 16 ctrl; 32 = motion;
-  //   64/65/66/67 = wheel up/down/left/right (bit 6 set, low bits pick dir).
   // The 32 bit is a *flag*, not a prefix: the old code subtracted it
   // unconditionally, which turned every plain left-press (btn 0 -> -32, whose
   // 0x40 bit is set) into a fake wheel-up. It only looked right on Windows
   // because translateMouse() there added 32 to everything.
-  int raw = params_[0];
+  emitMouse(params_[0], params_[1] - 1, params_[2] - 1);
+}
+
+void InputParser::emitMouse(int raw, int x, int y) {
+  // Shared by SGR (`CSI < raw;x;y M/m`, x/y 0-based here) and X10 (`CSI M` +
+  // three +32-encoded bytes, already decoded by the caller). Button-code
+  // semantics: bit0-1 button; 3 = release; 4 shift, 8 alt, 16 ctrl; 32 =
+  // motion; 64-67 = wheel up/down/right/left (bit 6 set, low bits pick dir).
   Event ev;
   ev.type = EventType::Mouse;
-  ev.mouse.x = params_[1] - 1;
-  ev.mouse.y = params_[2] - 1;
+  ev.mouse.x = x;
+  ev.mouse.y = y;
   ev.mouse.motion = (raw & 32) != 0;
   ev.mouse.shift = (raw & 4) != 0;
   ev.mouse.alt = (raw & 8) != 0;

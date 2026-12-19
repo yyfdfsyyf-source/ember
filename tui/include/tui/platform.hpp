@@ -36,6 +36,11 @@ void enterAlternateScreen();
 void leaveAlternateScreen();
 void hideCursor();
 void showCursor();
+// Set the terminal window title (OSC 2 / SetConsoleTitle).
+void setTitle(std::string const& title);
+// Cursor shape, DECSCUSR numbering: 0 default, 1/2 block (blink/steady),
+// 3/4 underline, 5/6 bar. Out-of-range values restore the default.
+void setCursorStyle(int style);
 
 // --- Clipboard -------------------------------------------------------------
 // Copy `text` to the system clipboard. Windows path uses the Win32 clipboard;

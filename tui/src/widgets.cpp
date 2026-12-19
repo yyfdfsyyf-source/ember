@@ -104,6 +104,21 @@ void TextView::setWidth(int w) {
 // split at their own newlines.
 static int const kNoWrap = 1 << 30;
 
+// Terminal columns occupied by a UTF-8 string (tabs/spaces count as one).
+static int colsOf(std::string const& s) {
+  int w = 0;
+  for (size_t i = 0; i < s.size();) {
+    size_t con = 0;
+    uint32_t cp = utf8Decode(s.data() + i, s.size() - i, con);
+    if (con == 0) con = 1;
+    int cw = (int)tui_ww::wcwidth(cp);
+    if (cw < 0) cw = 1;
+    w += cw;
+    i += con;
+  }
+  return w;
+}
+
 void TextView::layoutBlock(Block& b, std::vector<std::string>& lines,
                            std::vector<Style>& styles, std::vector<MdLine>& runs) {
   int const before = (int)lines.size();
@@ -115,6 +130,29 @@ void TextView::layoutBlock(Block& b, std::vector<std::string>& lines,
       lines.push_back(std::move(joined));
       styles.push_back(sl.base);
       runs.push_back(sl.runs);
+    }
+  } else if (!b.gutter.empty()) {
+    // Guttered card: the rail is kept out of the wrap width so the body text
+    // reflows like ordinary prose, and every display line repeats the rail.
+    int const gw = colsOf(b.gutter) + (b.gutterPad > 0 ? b.gutterPad : 0);
+    int bodyW = width_ - gw;
+    if (bodyW < 1) bodyW = 1;
+    auto wrapped = wrapText(b.text.c_str(), b.verbatim ? kNoWrap : bodyW);
+    std::string pre = b.gutter;
+    if (b.gutterPad > 0) pre.append((size_t)b.gutterPad, ' ');
+    for (auto const& l : wrapped) {
+      lines.push_back(pre + l);
+      styles.push_back(b.style);
+      MdLine line;
+      MdRun rail;
+      rail.text = pre;
+      rail.st = b.gutterStyle;
+      line.push_back(std::move(rail));
+      MdRun body;
+      body.text = l;
+      body.st = b.style;
+      line.push_back(std::move(body));
+      runs.push_back(std::move(line));
     }
   } else {
     auto wrapped = wrapText(b.text.c_str(), b.verbatim ? kNoWrap : width_);
@@ -155,6 +193,18 @@ void TextView::appendMarkdown(std::string const& text, MdTheme const& theme) {
   b.text = text;
   b.theme = theme;
   b.md = true;
+  layoutBlock(b, lines_, styles_, runs_);
+  blocks_.push_back(std::move(b));
+}
+
+void TextView::appendGutter(std::string const& text, Style st, std::string const& gutter,
+                            Style gutterSt, int pad) {
+  Block b;
+  b.text = text;
+  b.style = st;
+  b.gutter = gutter;
+  b.gutterStyle = gutterSt;
+  b.gutterPad = pad;
   layoutBlock(b, lines_, styles_, runs_);
   blocks_.push_back(std::move(b));
 }
@@ -377,7 +427,11 @@ void drawTextView(Screen& s, Rect box, TextView const& tv, int scroll, Style bas
     // previous-frame tail (Screen is an accumulation buffer; putText never
     // clears beyond its text). When the row is unchanged, fill+putText both
     // detect no difference, so the row stays clean and emits nothing.
-    s.fill(Rect(box.x, box.y + r, box.w, 1), Cell{});
+    // A base style that carries a background (opencode's canvas color) keeps
+    // that background instead of dropping back to the terminal default.
+    Cell wipe;
+    if (base.bgColor().mode() != 0) wipe.st = Style::plain().bg(base.bgColor());
+    s.fill(Rect(box.x, box.y + r, box.w, 1), wipe);
     // If this line carries inline style runs, draw it segment by segment;
     // otherwise the whole line uses one style.
     auto const* runs = tv.runsAt(idx);
@@ -423,9 +477,13 @@ void drawTextView(Screen& s, Rect box, TextView const& tv, int scroll, Style bas
   // Lines beyond the end of the text keep their previous frame's content in
   // the cell grid; without clearing they would linger on the terminal as
   // stale overlapped text whenever the viewport shrinks (scrolling back,
-  // markdown stream collapse, ...). Blank them explicitly.
-  if (painted < box.h)
-    s.fill(Rect(box.x, box.y + painted, box.w, box.h - painted), Cell{});
+  // markdown stream collapse, ...). Blank them explicitly, keeping the base
+  // canvas background when the caller supplies one.
+  if (painted < box.h) {
+    Cell wipe;
+    if (base.bgColor().mode() != 0) wipe.st = Style::plain().bg(base.bgColor());
+    s.fill(Rect(box.x, box.y + painted, box.w, box.h - painted), wipe);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -623,7 +681,8 @@ void Input::historyRecall(int dir) {
   }
 }
 
-void Input::render(Screen& s, char const* prompt, Style promptSt, Style textSt, Style cursorSt) {
+void Input::render(Screen& s, char const* prompt, Style promptSt, Style textSt, Style cursorSt,
+                   char const* placeholder, Style placeholderSt) {
   int x = box_.x;
   int y = box_.y;
   // measure prompt cell width so text starts right after it
@@ -710,6 +769,13 @@ void Input::render(Screen& s, char const* prompt, Style promptSt, Style textSt, 
       int xend = x + box_.w;
       for (int cc = tx; cc < xend; cc++) s.put(cc, ry, ' ', textSt);
     }
+    // Placeholder hint (opencode-style "Ask anything…") when the buffer is
+    // empty; drawn after the erase pass so it survives, and before the cursor
+    // so the block cursor still reads at the insertion point.
+    if (buf_.empty() && placeholder && *placeholder) {
+      int pw2 = avail;
+      s.putText(x + promptW, ry, placeholder, placeholderSt, &pw2);
+    }
     // cursor
     if (br == cursorRow()) {
       int curVis = rowColCells(br, cursor_) - scx;
@@ -792,9 +858,24 @@ void drawStatusBar(Screen& s, Rect box, std::vector<std::pair<std::string, Style
   s.fill(box, Cell{0, base});
   int x = box.x;
   for (auto const& seg : segs) {
-    for (char ch : seg.first) {
+    // Decode UTF-8 properly: the old byte-wise loop painted CJK as mojibake
+    // (one cell per UTF-8 byte) and ignored wide-glyph continuation.
+    size_t i = 0;
+    std::string const& t = seg.first;
+    while (i < t.size()) {
       if (x >= box.x + box.w) return;
-      s.put(x++, box.y, (unsigned char)ch, seg.second);
+      size_t used = 0;
+      uint32_t cp = utf8Decode(t.data() + i, t.size() - i, used);
+      if (used == 0) used = 1;
+      i += used;
+      int w = charWidth(cp);
+      s.put(x, box.y, cp, seg.second);
+      x += w;
+      if (w == 2) {
+        // Wide glyph: the cell behind it is a continuation; stop cleanly if
+        // only one column is left.
+        if (x >= box.x + box.w) return;
+      }
     }
   }
 }
@@ -981,7 +1062,8 @@ void drawHintBar(Screen& s, int row, int cols, std::string const& hints,
   for (int c = 0; c < cols; c++) s.put(c, row, 0, base);
   if (!hints.empty() && cols > 1) s.putText(1, row, hints.c_str(), base);
   if (right.empty()) return;
-  int x = cols - (int)right.size() - 1;
+  // Right-align by display width, not byte count (CJK text used to overflow).
+  int x = cols - utf8Width(right) - 1;
   if (x > 1) s.putText(x, row, right.c_str(), base);
 }
 

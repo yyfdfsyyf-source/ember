@@ -3,6 +3,14 @@
 #include <string>
 #include <vector>
 
+static tui::Style cardStyle() {
+  return tui::Style::plain().fg(tui::Color::rgb(230, 230, 230))
+      .bg(tui::Color::rgb(20, 20, 20));
+}
+static uint32_t glyphAt(tui::Screen const& s, int x, int y) {
+  return s.cell(x, y).ch;
+}
+
 static int failures = 0;
 static int checks = 0;
 
@@ -120,11 +128,69 @@ static void test_edit_escape_restores() {
   CHECK(snap[0].value == "llama");
 }
 
+static void test_render() {
+  tui::Form f;
+  std::vector<tui::Field> fields;
+  tui::Field a;
+  a.label = "model";
+  a.tag = "model";
+  a.value = "llama3";
+  fields.push_back(a);
+  tui::Field b;
+  b.label = "json mode";
+  b.tag = "json";
+  b.kind = tui::FieldKind::Toggle;
+  b.value = "1";
+  b.hint = "emit json";
+  fields.push_back(b);
+  f.setFields(fields);
+  f.setGroup("connection", 0, 1);
+
+  tui::Screen s;
+  s.resize(40, 8);
+  f.render(s, tui::Rect(0, 0, 40, 8),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           cardStyle(), tui::Style::plain().fg(tui::Color::rgb(90, 156, 245)),
+           tui::Style::plain().fg(tui::Color::rgb(200, 150, 80)),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           tui::Style::plain(), tui::Style::plain());
+
+  // First row is a group header with a ▍ marker (U+258D).
+  CHECK(glyphAt(s, 0, 0) == 0x258D);
+
+  // Selected row carries a ┃ rail (U+2503) on the left.
+  CHECK(glyphAt(s, 0, 1) == 0x2503);
+
+  // Toggle marker ◉ (U+25C9) is drawn for the enabled toggle; move onto it
+  // and re-render so the toggle is the selected field.
+  f.handle(key(tui::KeyDown));
+  s.clearAll();
+  f.render(s, tui::Rect(0, 0, 40, 8),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           cardStyle(), tui::Style::plain().fg(tui::Color::rgb(90, 156, 245)),
+           tui::Style::plain().fg(tui::Color::rgb(200, 150, 80)),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           tui::Style::plain(), tui::Style::plain());
+  bool onMarker = false;
+  for (int x = 0; x < 40; x++)
+    if (glyphAt(s, x, 2) == 0x25C9) onMarker = true;  // ◉
+  CHECK(onMarker);
+
+  // The last row shows the selected field's hint ("emit json").
+  std::string bottom;
+  for (int x = 0; x < 40; x++) {
+    uint32_t ch = glyphAt(s, x, 7);
+    if (ch < 0x80 && ch) bottom += (char)ch;
+  }
+  CHECK(bottom.find("emit json") != std::string::npos);
+}
+
 int main() {
   test_navigation();
   test_toggle();
   test_edit();
   test_edit_escape_restores();
+  test_render();
   if (failures == 0) {
     std::printf("test_form: all %d checks passed\n", checks);
     return 0;

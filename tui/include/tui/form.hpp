@@ -55,11 +55,20 @@ class Form {
   void cancelEditing();
 
   bool handle(Event const& e);
+  // Render the form into `box`. The last row is a description line showing the
+  // selected field's hint; group headers and a rail on the selected row provide
+  // structure without a surrounding frame. `toggleSt` colors an enabled
+  // toggle's marker (defaults to `focusSt`). All styles should carry the
+  // surface background the form sits on when that surface is a painted card.
   void render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focusSt,
-              Style groupSt, Style hintSt, Style editSt, Style cursorSt);
+              Style groupSt, Style hintSt, Style editSt, Style cursorSt,
+              Style toggleSt = {});
 
  private:
   void clampSelected();
+  // Copy the editor buffer into the field, sanitizing by kind (Int strips
+  // everything but digits). Shared by commitEditing() and the in-handle Enter.
+  void applyEditor(Field& f);
   int topVisible_ = 0;
   int selected_ = 0;
   bool editing_ = false;

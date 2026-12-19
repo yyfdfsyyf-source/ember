@@ -2,7 +2,17 @@
 #include <cstdint>
 #include <string>
 
+#include "wcwidth.hpp"
+
 namespace tui {
+
+// Display width of one codepoint in terminal cells (ASCII fast path; control
+// and non-printable codepoints count as 1 so callers never get 0/negative).
+inline int charWidth(uint32_t cp) {
+  if (cp >= 0x20 && cp < 0x7F) return 1;
+  int w = tui_ww::wcwidth(cp);
+  return w < 0 ? 1 : w;
+}
 
 // Length of the UTF-8 sequence that starts with `lead` byte.
 inline int utf8SeqLen(unsigned char lead) {
@@ -58,6 +68,20 @@ inline std::string utf8Encode(uint32_t cp) {
   std::string s;
   utf8Append(s, cp);
   return s;
+}
+
+// Display width of a UTF-8 string in terminal cells (wcwidth-aware; the
+// shared replacement for hand-rolled byte-length or per-site width loops).
+inline int utf8Width(std::string const& s) {
+  int w = 0;
+  for (size_t i = 0; i < s.size();) {
+    size_t used = 0;
+    uint32_t cp = utf8Decode(s.data() + i, s.size() - i, used);
+    if (used == 0) used = 1;
+    i += used;
+    w += charWidth(cp);
+  }
+  return w;
 }
 
 }  // namespace tui

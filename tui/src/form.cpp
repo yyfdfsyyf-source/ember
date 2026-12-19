@@ -15,8 +15,10 @@ void Form::setFields(std::vector<Field> fields) {
 }
 
 void Form::setGroup(std::string const& name, size_t firstIndex, size_t count) {
+  // The header renders at firstIndex; count is validated so a bad call cannot
+  // register a header for an empty or out-of-range span.
+  if (count == 0 || firstIndex >= fields_.size()) return;
   groups_.push_back({name, firstIndex});
-  (void)count;
 }
 
 Field const* Form::selectedField() const {
@@ -32,10 +34,21 @@ void Form::clampSelected() {
   if (fields_.empty()) selected_ = 0;
 }
 
+void Form::applyEditor(Field& f) {
+  f.value = editor_.text();
+  if (f.kind == FieldKind::Int) {
+    // The header promises "non-negative integer (digits only)" — enforce it
+    // at commit instead of trusting the editor.
+    std::string digits;
+    for (char c : f.value)
+      if (c >= '0' && c <= '9') digits += c;
+    f.value = std::move(digits);
+  }
+}
+
 void Form::commitEditing() {
   if (!editing_) return;
-  if (selected_ >= 0 && selected_ < (int)fields_.size())
-    fields_[selected_].value = editor_.text();
+  if (selected_ >= 0 && selected_ < (int)fields_.size()) applyEditor(fields_[selected_]);
   editing_ = false;
 }
 
@@ -51,8 +64,8 @@ bool Form::handle(Event const& e) {
   // ---- inline editing mode: forward to the editor -------------------------
   if (editing_) {
     if (e.ch == KeyEscape) { cancelEditing(); return true; }
-    if (e.ch == KeyEnter) {
-      fields_[selected_].value = editor_.text();
+    if (e.ch == KeyEnter || e.ch == KeyCtrlJ) {
+      applyEditor(fields_[selected_]);
       editor_.consumeEnter();
       editing_ = false;
       return true;
@@ -90,19 +103,7 @@ bool Form::handle(Event const& e) {
       break;
     case KeyEnter:
     case KeyCtrlM:
-      if (selected_ < (int)fields_.size()) {
-        Field& f = fields_[selected_];
-        if (f.kind == FieldKind::Toggle) {
-          f.value = (f.value == "1") ? "0" : "1";
-        } else {
-          editor_.setText(f.value);
-          editor_.setCursor((int)f.value.size());
-          editing_ = true;
-        }
-      }
-      break;
-    case KeyCtrlJ:
-      // Ctrl+J (LF) is aliased to Enter by some terminals; treat as Enter.
+    case KeyCtrlJ:  // LF, aliased to Enter by some terminals
       if (selected_ < (int)fields_.size()) {
         Field& f = fields_[selected_];
         if (f.kind == FieldKind::Toggle) {
@@ -134,14 +135,47 @@ bool Form::handle(Event const& e) {
   return consumed;
 }
 
-void Form::render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focusSt,
-                  Style groupSt, Style hintSt, Style editSt, Style cursorSt) {
-  // compute label column width
-  int labelW = 0;
-  for (auto const& f : fields_) labelW = std::max(labelW, (int)f.label.size());
-  labelW += 2;
+// Trim `s` to at most `maxCols` display columns without splitting a UTF-8
+// sequence or a wide glyph (cjk/emoji), matching what Screen::putText draws.
+static std::string trimCols(std::string const& s, int maxCols) {
+  if (maxCols <= 0) return {};
+  std::string out;
+  int col = 0;
+  for (size_t i = 0; i < s.size();) {
+    size_t used = 0;
+    uint32_t cp = utf8Decode(s.data() + i, s.size() - i, used);
+    if (used == 0) used = 1;
+    int w = charWidth(cp);
+    if (col + w > maxCols) break;
+    out.append(s, i, used);
+    col += w;
+    i += used;
+  }
+  return out;
+}
 
-  int rows = box.h;
+void Form::render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focusSt,
+                  Style groupSt, Style hintSt, Style editSt, Style cursorSt,
+                  Style toggleSt) {
+  if (toggleSt.v == 0) toggleSt = focusSt;
+  // Row wipes must keep the surface background when the form sits on a painted
+  // card; an empty Cell would punch transparent holes through that card.
+  Cell wipe;
+  {
+    Style base = labelSt.bgColor().mode() ? labelSt
+                 : (valueSt.bgColor().mode() ? valueSt : focusSt);
+    if (base.bgColor().mode()) wipe.st = Style::plain().bg(base.bgColor());
+  }
+  // compute label column width (display width, not bytes — CJK labels)
+  int labelW = 0;
+  for (auto const& f : fields_) labelW = std::max(labelW, utf8Width(f.label));
+  labelW += 2;
+  if (labelW > box.w - 4 && box.w > 4) labelW = box.w - 4;
+  if (labelW < 1) labelW = 1;
+
+  // One row reserved at the bottom for the selected field's description.
+  int rows = box.h - 1;
+  if (rows < 1) rows = 1;
   // scroll so the selected field is visible
   if (selected_ < topVisible_) topVisible_ = selected_;
   if (selected_ >= topVisible_ + rows) topVisible_ = selected_ - rows + 1;
@@ -183,16 +217,24 @@ void Form::render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focus
     // Wipe the row first so a shorter value/hint cannot leave this row's
     // previous-frame tail (Screen is an accumulation buffer; see
     // drawTextView for the same issue).
-    s.fill(Rect(box.x, ry, box.w, 1), Cell{});
+    s.fill(Rect(box.x, ry, box.w, 1), wipe);
     if (r.isGroup) {
-      s.putText(box.x, ry, r.label.c_str(), groupSt);
+      // Group headers: a dim "▍" marker plus the name, not a boxed label.
+      s.putText(box.x, ry, "\xE2\x96\x8D ", groupSt);
+      s.putText(box.x + 2, ry, r.label.c_str(), groupSt);
       y++;
       continue;
     }
     Field const& f = fields_[r.idx];
     bool isSel = (int)r.idx == selected_;
+    // Selection is a thin rail + brighter label, never a full inverted row;
+    // the description lives on the reserved bottom line instead.
+    if (isSel) {
+      s.put(box.x, ry, 0x2503, toggleSt);  // ┃
+    }
+    int labelX = box.x + 2;
     Style ls = isSel ? focusSt : labelSt;
-    s.putText(box.x, ry, f.label.c_str(), ls);
+    s.putText(labelX, ry, trimCols(f.label, labelW - 2).c_str(), ls);
     int vx = box.x + labelW;
     int vw = box.x + box.w - vx;
     if (vw < 1) { y++; continue; }
@@ -203,21 +245,41 @@ void Form::render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focus
       editor_.render(s, prompt, editSt, editSt, cursorSt);
     } else {
       std::string val = f.value;
-      if (f.kind == FieldKind::Secret && !val.empty()) val = std::string(val.size(), '*');
-      if (f.kind == FieldKind::Toggle) val = (f.value == "1") ? "[x] on" : "[ ] off";
-      if ((int)val.size() > vw) val = val.substr(0, (size_t)std::max(0, vw));
-      s.putText(vx, ry, val.c_str(), isSel ? focusSt : valueSt);
-      if (!f.hint.empty() && !isSel) {
-        int hx = vx + (int)val.size() + 2;
-        if (hx + (int)f.hint.size() < box.x + box.w) {
-          s.putText(hx, ry, f.hint.c_str(), hintSt);
-        }
+      if (f.kind == FieldKind::Secret && !val.empty())
+        val = std::string(val.size(), '*');
+      if (f.kind == FieldKind::Toggle) {
+        bool on = (f.value == "1");
+        val = on ? "\xE2\x97\x89 on" : "\xE2\x97\x8B off";  // ● / ○
+        Style ts = on ? toggleSt : hintSt;
+        s.putText(vx, ry, trimCols(val, vw).c_str(), isSel ? focusSt : ts);
+        y++;
+        continue;
       }
+      s.putText(vx, ry, trimCols(val, vw).c_str(), isSel ? focusSt : valueSt);
     }
     y++;
   }
   if (y < rows)
-    s.fill(Rect(box.x, box.y + y, box.w, rows - y), Cell{});
+    s.fill(Rect(box.x, box.y + y, box.w, rows - y), wipe);
+
+  // Description line for the selected field: its hint, or a short kind tag.
+  int dy = box.y + rows;
+  s.fill(Rect(box.x, dy, box.w, 1), wipe);
+  Field const* sel = selectedField();
+  if (sel) {
+    std::string desc = sel->hint;
+    if (desc.empty()) {
+      switch (sel->kind) {
+        case FieldKind::Secret: desc = "secret · value hidden"; break;
+        case FieldKind::Int: desc = "number · digits only"; break;
+        case FieldKind::Toggle: desc = "toggle · Enter / Space"; break;
+        default: desc = "text · Enter to edit, Esc to cancel"; break;
+      }
+    }
+    if (sel->kind == FieldKind::Toggle)
+      desc += "   (Enter/Space to toggle)";
+    s.putText(box.x + 2, dy, trimCols(desc, box.w - 4).c_str(), hintSt);
+  }
 }
 
 }  // namespace tui

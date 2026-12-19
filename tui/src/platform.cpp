@@ -34,6 +34,8 @@ HANDLE g_out = INVALID_HANDLE_VALUE;
 DWORD g_oldInMode = 0;
 DWORD g_oldOutMode = 0;
 UINT g_oldOutputCP = 0;
+bool g_oldInValid = false;   // GetConsoleMode succeeded -> safe to restore
+bool g_oldOutValid = false;
 bool g_vt = false;
 bool g_legacy = false;
 
@@ -325,8 +327,14 @@ void translateKey(WORD vk, DWORD ctrlState, wchar_t unicode, bool keyDown, std::
     case VK_DELETE: seq("\x1b[3~"); return;
     case VK_HOME: seq("\x1b[1;"); out += (char)('0' + mod); seq("H"); return;
     case VK_END: seq("\x1b[1;"); out += (char)('0' + mod); seq("F"); return;
-    case VK_PRIOR: seq("\x1b[5~"); return;
-    case VK_NEXT: seq("\x1b[6~"); return;
+    case VK_PRIOR:
+      if (mod == 1) seq("\x1b[5~");
+      else { seq("\x1b[5;"); out += (char)('0' + mod); seq("~"); }
+      return;
+    case VK_NEXT:
+      if (mod == 1) seq("\x1b[6~");
+      else { seq("\x1b[6;"); out += (char)('0' + mod); seq("~"); }
+      return;
     case VK_UP: seq("\x1b[1;"); out += (char)('0' + mod); seq("A"); return;
     case VK_DOWN: seq("\x1b[1;"); out += (char)('0' + mod); seq("B"); return;
     case VK_RIGHT: seq("\x1b[1;"); out += (char)('0' + mod); seq("C"); return;
@@ -353,18 +361,34 @@ void translateKey(WORD vk, DWORD ctrlState, wchar_t unicode, bool keyDown, std::
     out += (char)(unicode - 'A' + 1);
     return;
   }
-  // Emit UTF-8
+  // UTF-16 -> codepoint. ReadConsoleInputW delivers one UTF-16 code unit per
+  // record, so astral characters (emoji, CJK ext-B...) arrive as a high
+  // surrogate record followed by a low surrogate record; combine them.
+  static uint32_t pendingSur = 0;  // high surrogate waiting for its low half
   uint32_t cp = (uint32_t)unicode;
-  char buf[8];
-  size_t n = 0;
-  if (cp < 0x80) { buf[n++] = (char)cp; }
-  else if (cp < 0x800) { buf[n++] = (char)(0xC0 | (cp >> 6)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
-  else { buf[n++] = (char)(0xE0 | (cp >> 12)); buf[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); buf[n++] = (char)(0x80 | (cp & 0x3F)); }
-  out.append(buf, n);
+  if (cp >= 0xD800 && cp <= 0xDBFF) {
+    pendingSur = cp;
+    return;
+  }
+  if (cp >= 0xDC00 && cp <= 0xDFFF) {
+    if (!pendingSur) return;  // stray low surrogate; nothing to pair with
+    cp = 0x10000 + ((pendingSur - 0xD800) << 10) + (cp - 0xDC00);
+    pendingSur = 0;
+  } else {
+    pendingSur = 0;
+  }
+  utf8Append(out, cp);  // full 1-4 byte UTF-8 (the hand-rolled copy lacked 4-byte)
 }
 
 void translateMouse(MOUSE_EVENT_RECORD const& m, std::string& out) {
   int btn = 0;
+  bool released = false;
+  // Track the previous button mask: a release record has the button cleared
+  // and does not say which one, so diff against the last known state.
+  static DWORD prevButtons = 0;
+  DWORD const kMask =
+      FROM_LEFT_1ST_BUTTON_PRESSED | RIGHTMOST_BUTTON_PRESSED | FROM_LEFT_2ND_BUTTON_PRESSED;
+  DWORD now = m.dwButtonState & kMask;
   DWORD fl = m.dwButtonState;
   if (m.dwEventFlags == MOUSE_WHEELED) {
     btn = ((SHORT)HIWORD(m.dwButtonState) > 0) ? 64 : 65;
@@ -374,8 +398,18 @@ void translateMouse(MOUSE_EVENT_RECORD const& m, std::string& out) {
     if (fl & FROM_LEFT_1ST_BUTTON_PRESSED) btn = 0;
     else if (fl & RIGHTMOST_BUTTON_PRESSED) btn = 2;
     else if (fl & FROM_LEFT_2ND_BUTTON_PRESSED) btn = 1;
-    else return;  // button released
+    else {
+      // Release: emit an SGR release frame ('m') carrying the button that was
+      // lifted — dropping it silently broke click semantics.
+      released = true;
+      DWORD rel = prevButtons & ~now;
+      if (rel & FROM_LEFT_1ST_BUTTON_PRESSED) btn = 0;
+      else if (rel & RIGHTMOST_BUTTON_PRESSED) btn = 2;
+      else if (rel & FROM_LEFT_2ND_BUTTON_PRESSED) btn = 1;
+      else btn = 0;
+    }
   }
+  prevButtons = now;
   DWORD ks = 0;
   if (GetKeyState(VK_SHIFT) & 0x8000) ks |= 4;
   if (GetKeyState(VK_MENU) & 0x8000) ks |= 8;
@@ -384,7 +418,9 @@ void translateMouse(MOUSE_EVENT_RECORD const& m, std::string& out) {
   // The parser reads these same bits, so the two must agree.
   int code = btn + ks + (m.dwEventFlags == MOUSE_MOVED ? 32 : 0);
   char tmp[64];
-  int n = snprintf(tmp, sizeof(tmp), "\x1b[<%d;%d;%dM", code, m.dwMousePosition.X + 1, m.dwMousePosition.Y + 1);
+  int n = snprintf(tmp, sizeof(tmp), "\x1b[<%d;%d;%d%c", code,
+                   m.dwMousePosition.X + 1, m.dwMousePosition.Y + 1,
+                   released ? 'm' : 'M');
   out.append(tmp, (size_t)n);
 }
 
@@ -471,8 +507,8 @@ bool enterRaw() {
       (GetFileType(g_out) & 0x7F) != FILE_TYPE_CHAR) {
     return false;
   }
-  GetConsoleMode(g_in, &g_oldInMode);
-  GetConsoleMode(g_out, &g_oldOutMode);
+  g_oldInValid = GetConsoleMode(g_in, &g_oldInMode) != 0;
+  g_oldOutValid = GetConsoleMode(g_out, &g_oldOutMode) != 0;
 
   // Switch the console OUTPUT to UTF-8 so raw UTF-8 output (box drawing,
   // CJK) is decoded correctly. Required on GBK/GB2312 consoles (chcp 936).
@@ -522,8 +558,10 @@ bool enterRaw() {
 
 void leaveRaw() {
   if (!g_raw) return;
-  SetConsoleMode(g_in, g_oldInMode);
-  SetConsoleMode(g_out, g_oldOutMode);
+  // Only restore modes that were actually read: a failed GetConsoleMode left
+  // g_oldMode at 0 and blindly applying it would strip the console's flags.
+  if (g_oldInValid) SetConsoleMode(g_in, g_oldInMode);
+  if (g_oldOutValid) SetConsoleMode(g_out, g_oldOutMode);
   if (g_oldOutputCP) SetConsoleOutputCP(g_oldOutputCP);
   g_raw = false;
 }
@@ -569,13 +607,7 @@ int readInput(uint8_t* buf, int cap, int timeoutMs) {
   return legacyRead(h, buf, cap, timeoutMs);
 }
 
-void setForceDumb(bool b) { g_forceDumb = b; }
-
-bool envDumb() {
-  char const* term = getenv("TERM");
-  if (term && strstr(term, "dumb")) return true;
-  return false;
-}
+// setForceDumb lives below, shared by both platform branches.
 
 #else  // POSIX
 
@@ -608,11 +640,15 @@ bool enterRaw() {
   t.c_cflag |= CS8;
   t.c_cc[VMIN] = 1;
   t.c_cc[VTIME] = 0;
-  tcsetattr(0, TCSANOW, &t);
+  // A failed tcsetattr would leave the terminal cooked (line-buffered, echo)
+  // while the app believes it is raw; report the failure up.
+  if (tcsetattr(0, TCSANOW, &t) != 0 && !g_haveTerm) return false;
   // notify the event loop of window size changes instead of ignoring them
   struct sigaction sa{};
   sa.sa_handler = onWinch;
-  sigaction(SIGWINCH, &sa, nullptr);
+  if (sigaction(SIGWINCH, &sa, nullptr) != 0) {
+    // Not fatal: the app still polls getSize every loop iteration.
+  }
   g_raw = true;
   return true;
 }
@@ -662,6 +698,10 @@ int readInput(uint8_t* buf, int cap, int timeoutMs) {
   return (int)n;
 }
 
+#endif
+
+// Platform-independent (the definitions used to be duplicated per #ifdef
+// branch; both branches share the same g_forceDumb static at file scope).
 void setForceDumb(bool b) { g_forceDumb = b; }
 
 bool envDumb() {
@@ -669,8 +709,6 @@ bool envDumb() {
   if (term && strstr(term, "dumb")) return true;
   return false;
 }
-
-#endif
 
 void enterAlternateScreen() {
   // NOTE: both strings are 15 bytes; the previous hardcoded 14 truncated the
@@ -696,24 +734,74 @@ void showCursor() {
   if (!g_forceDumb && vtSupported()) writeAll(kShow, sizeof(kShow) - 1);
 }
 
+void setTitle(std::string const& title) {
+  if (title.empty()) return;
+#ifdef _WIN32
+  SetConsoleTitleA(title.c_str());
+#else
+  if (g_forceDumb || !vtSupported()) return;
+  // OSC 2 sets the window title (OSC 0 would also reset the icon name).
+  std::string osc = "\x1b]2;" + title + "\x07";
+  writeAll(osc.data(), osc.size());
+#endif
+}
+
+void setCursorStyle(int style) {
+  // DECSCUSR numbering: 1/2 block (blink/steady), 3/4 underline, 5/6 bar.
+  // 0 or out-of-range restores the default.
+  if (style < 0 || style > 6) style = 0;
+#ifdef _WIN32
+  CONSOLE_CURSOR_INFO ci;
+  ci.dwSize = (style == 2 || style == 4 || style == 6) ? 100 : 25;
+  ci.bVisible = TRUE;
+  SetConsoleCursorInfo(g_out, &ci);
+  if (g_vt && style > 0) {
+    char tmp[16];
+    int n = snprintf(tmp, sizeof tmp, "\x1b[%dq", style);
+    writeAll(tmp, (size_t)n);
+  }
+#else
+  if (g_forceDumb || !vtSupported()) return;
+  if (style == 0) {
+    writeAll("\x1b[0 q", 5);
+    return;
+  }
+  char tmp[16];
+  int n = snprintf(tmp, sizeof tmp, "\x1b[%d q", style);
+  writeAll(tmp, (size_t)n);
+#endif
+}
+
 bool copyClipboard(std::string const& text) {
 #ifdef _WIN32
   // Win32 clipboard: open, empty, set as a UTF-16 string.
-  if (!OpenClipboard(nullptr)) return false;
+  bool opened = false;
+  for (int attempt = 0; attempt < 3 && !opened; attempt++) {
+    opened = OpenClipboard(nullptr) != 0;
+    if (!opened) Sleep(10);  // another process may hold the clipboard briefly
+  }
+  if (!opened) return false;
   bool ok = false;
   if (EmptyClipboard()) {
     std::wstring w;
     int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), (int)text.size(), nullptr, 0);
     if (n > 0) {
       w.resize((size_t)n);
-      MultiByteToWideChar(CP_UTF8, 0, text.data(), (int)text.size(), &w[0], n);
-      HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t));
+      int written = MultiByteToWideChar(CP_UTF8, 0, text.data(), (int)text.size(), &w[0], n);
+      HGLOBAL h = written > 0 ? GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t))
+                              : nullptr;
       if (h) {
         void* p = GlobalLock(h);
         if (p) {
           memcpy(p, w.data(), (w.size() + 1) * sizeof(wchar_t));
           GlobalUnlock(h);
-          ok = SetClipboardData(CF_UNICODETEXT, h) != nullptr;
+          if (SetClipboardData(CF_UNICODETEXT, h) != nullptr) {
+            ok = true;  // ownership transferred to the clipboard on success
+          } else {
+            GlobalFree(h);  // failure would otherwise leak the allocation
+          }
+        } else {
+          GlobalFree(h);
         }
       }
     }

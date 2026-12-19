@@ -38,6 +38,13 @@ class TextView {
   void append(std::string const& text, Style st, bool verbatim = false);
   // Append a committed markdown block, rendered with `theme`.
   void appendMarkdown(std::string const& text, MdTheme const& theme);
+  // Append a committed block that carries a left gutter (opencode-style "┃"
+  // rail): every display line is prefixed with `gutter`, then `pad` spaces,
+  // and the body is word-wrapped to the remaining width. The gutter and body
+  // keep separate styles, so the rail can be accented while the text stays
+  // plain. `st` normally carries a background to make the block a solid card.
+  void appendGutter(std::string const& text, Style st, std::string const& gutter,
+                    Style gutterSt, int pad = 1);
   // Re-wrap every committed block (and the live stream tail) at the current
   // width. `anchor` is the top visible display line, or < 0 for "follow the
   // bottom"; the returned anchor points at the same content after reflow.
@@ -72,6 +79,10 @@ class TextView {
     bool md = false;
     bool verbatim = false;
     int lines = 0;
+    // Optional left rail (see appendGutter). Empty = no gutter.
+    std::string gutter;
+    Style gutterStyle;
+    int gutterPad = 1;
   };
   void layoutBlock(Block& b, std::vector<std::string>& lines,
                    std::vector<Style>& styles, std::vector<MdLine>& runs);
@@ -133,7 +144,10 @@ class Input {
   // Returns true when Enter was pressed this frame; the app must consume it.
   bool handle(Event const& e);
   void consumeEnter() { enter_ = false; }
-  void render(Screen& s, char const* prompt, Style promptSt, Style textSt, Style cursorSt);
+  // `placeholder` is painted (in `placeholderSt`) when the buffer is empty.
+  void render(Screen& s, char const* prompt, Style promptSt, Style textSt, Style cursorSt,
+              char const* placeholder = nullptr,
+              Style placeholderSt = Style::plain());
 
   // Screen coordinates of the visible cursor cell (updated by render()).
   int cursorScreenX() const { return cursorScreenX_; }

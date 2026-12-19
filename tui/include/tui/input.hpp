@@ -110,8 +110,10 @@ struct Event {
   int rows = 0;
 };
 
-// Incremental byte-stream -> Event parser. Handles CSI/SS3/OSC, SGR mouse,
-// bracketed paste, kitty protocol basics, and legacy alt-key disambiguation.
+// Incremental byte-stream -> Event parser. Handles CSI/SS3/OSC, SGR and X10
+// mouse, focus reports (CSI I/O), bracketed paste, kitty protocol basics, and
+// legacy alt-key disambiguation. UTF-8 sequences split across feed() calls are
+// buffered until complete.
 class InputParser {
  public:
   void feed(uint8_t const* data, size_t n);
@@ -131,24 +133,28 @@ class InputParser {
   void dispatchSs3();
   void decodeKitty(int code, int mod);
   void parseSgrMouse();
+  // Shared mouse-event builder from an SGR/X10 button code + 1-based coords.
+  void emitMouse(int raw, int x, int y);
 
   std::vector<Event> queue_;
   size_t queuePos_ = 0;
 
   // parser state
-  enum class St : uint8_t { Text, Esc, Alt, CSI, SS3, OSC, Paste, PasteEsc };
+  enum class St : uint8_t { Text, Esc, Alt, CSI, SS3, OSC, X10, Paste, PasteEsc };
   St st_ = St::Text;
 
   std::string buf_;      // CSI params / OSC payload
   int params_[16] = {0};
   int nParams_ = 0;
-  bool haveSemi_ = false;
   bool sgr_ = false;     // CSI private/param prefix byte (<) seen
   bool oscBell_ = false;
   int pasteMatch_ = 0;   // bytes matched of the "\x1b[201~" paste terminator
+  uint8_t x10buf_[3] = {0, 0, 0};
+  int x10n_ = 0;         // bytes collected of an X10 mouse report
   std::string altBuf_;
   std::string pasteBuf_;
   std::string utfBuf_;
+  int utfNeed_ = 0;      // continuation bytes still expected (0 = none pending)
   bool pendingEsc_ = false;
   bool pasteEnabled_ = true;
   bool mouseEnabled_ = true;
