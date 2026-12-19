@@ -37,8 +37,19 @@ class Renderer {
 
   // Render dirty rows of `screen` into `out` (out is cleared first).
   void frame(Out& out, Screen& screen);
+  // One-call presentation: frame() + writeAll + flush. With a cursor position
+  // (0-based, both >= 0) the cursor is parked there after the frame and shown
+  // — the app's hideCursor-then-park-then-show dance, collapsed to one call.
+  void present(Out& out, Screen& screen, int cursorX = -1, int cursorY = -1);
   // Force cursor to a position (0-based); called by app after frame().
   void moveTo(Out& out, int x, int y) const;
+  // Record that something other than frame()/present() moved the terminal
+  // cursor (e.g. the app parks it on the input line). Without this the next
+  // frame's "adjacent row" shortcut would scroll from the wrong row.
+  void noteCursor(int x, int y) {
+    curX_ = x;
+    curY_ = y;
+  }
   void setStyleRaw(Out& out, Style st);
 
   Capabilities const& caps() const { return caps_; }
