@@ -278,6 +278,84 @@ Theme buildOpencodeTheme(bool light, ThemeOverride const* ov) {
   return t;
 }
 
+// Ember "Signal" — the terminal-native visual language (see TUI_DESIGN.md).
+// Green is primary/action/brand, blue is information/reasoning/data. Everything
+// else is a neutral surface step, so the two hues carry all the identity.
+Theme buildEmberTheme(bool light, ThemeOverride const* ov) {
+  auto C = [](int r, int g, int b) { return tui::Color::rgb((uint8_t)r, (uint8_t)g, (uint8_t)b); };
+  Theme t;
+  tui::Color primary     = light ? C(21, 128, 61)  : C(74, 222, 128);   // green
+  tui::Color primaryDim  = light ? C(134, 239, 172) : C(22, 101, 52);
+  tui::Color info        = light ? C(29, 78, 216)  : C(56, 189, 248);   // blue
+  tui::Color infoDim     = light ? C(191, 219, 254) : C(12, 74, 110);
+  tui::Color success     = primary;
+  tui::Color failure     = light ? C(190, 18, 60)  : C(251, 113, 133);
+  tui::Color wait        = light ? C(161, 98, 7)   : C(251, 191, 36);
+  tui::Color base        = light ? C(244, 242, 236) : C(15, 17, 21);
+  tui::Color raised      = light ? C(234, 232, 224) : C(24, 27, 34);
+  tui::Color sunken      = light ? C(255, 255, 255) : C(34, 38, 47);
+  tui::Color text        = light ? C(20, 22, 27)   : C(230, 234, 240);
+  tui::Color muted       = light ? C(91, 100, 114) : C(139, 148, 163);
+  tui::Color line        = light ? C(201, 198, 188) : C(42, 47, 58);
+  (void)ov;  // theme_color overrides are handled by the palette themes; Signal is fixed.
+  t.green = primary; t.gold = info; t.blue = info; t.red = failure;
+  t.purple = infoDim;
+  t.bgBase = base; t.bgRaised = raised; t.bgPrompt = raised; t.border = line;
+  t.agent = primary; t.textBase = text; t.textMuted = muted; t.headBg = raised;
+  t.barBg = base; t.barFg = text;
+
+  t.user = tui::Style::plain().fg(text);
+  t.assistant = tui::Style::plain().fg(text);
+  t.reasoning = tui::Style::plain().fg(info).attr(tui::AttrItalic, true);
+  t.tool = tui::Style::plain().fg(info);
+  t.toolResult = tui::Style::plain().fg(muted);
+  t.error = tui::Style::plain().fg(failure).attr(tui::AttrBold, true);
+  t.header = tui::Style::plain().fg(primary).attr(tui::AttrBold, true);
+  t.headerDim = tui::Style::plain().fg(muted);
+  t.prompt = tui::Style::plain().fg(primary).attr(tui::AttrBold, true);
+  t.inputText = tui::Style::plain().fg(text);
+  t.cursor = tui::Style::plain().fg(base).bg(primary);
+  t.dim = tui::Style::plain().fg(muted);
+  t.rule = tui::Style::plain().fg(line);
+  t.barBase = tui::Style::plain().fg(muted);
+  t.barAccent = tui::Style::plain().fg(primary).bg(raised).attr(tui::AttrBold, true);
+  t.barBusy = tui::Style::plain().fg(wait).attr(tui::AttrBold, true);
+  t.card = tui::Style::plain().fg(text).bg(raised);
+  t.cardDim = tui::Style::plain().fg(muted).bg(raised);
+  t.promptCard = t.card; t.promptDim = t.cardDim;
+  t.railCard = tui::Style::plain().fg(primary).bg(raised).attr(tui::AttrBold, true);
+  t.railPrompt = t.railCard; t.railBase = tui::Style::plain().fg(primary);
+
+  // Markdown: headings primary, links/info blue, code on the sunken surface.
+  t.md.text = t.assistant;
+  t.md.heading = tui::Style::plain().fg(primary).attr(tui::AttrBold, true);
+  t.md.bold = tui::Style::plain().fg(text).attr(tui::AttrBold, true);
+  t.md.italic = tui::Style::plain().fg(info).attr(tui::AttrItalic, true);
+  t.md.code = tui::Style::plain().fg(info).bg(sunken);
+  t.md.codeBlock = tui::Style::plain().fg(text).bg(sunken);
+  t.md.codeFence = tui::Style::plain().fg(muted).bg(sunken);
+  t.md.codeKeyword = tui::Style::plain().fg(primary).attr(tui::AttrBold, true);
+  t.md.codeType = tui::Style::plain().fg(info);
+  t.md.codeString = tui::Style::plain().fg(primary);
+  t.md.codeComment = tui::Style::plain().fg(muted).attr(tui::AttrItalic, true);
+  t.md.codeNumber = tui::Style::plain().fg(wait);
+  t.md.codeFunc = tui::Style::plain().fg(info);
+  t.md.codePreproc = tui::Style::plain().fg(failure);
+  t.md.quote = tui::Style::plain().fg(info).attr(tui::AttrItalic, true);
+  t.md.quoteMark = tui::Style::plain().fg(info).attr(tui::AttrBold, true);
+  t.md.bullet = tui::Style::plain().fg(primary).attr(tui::AttrBold, true);
+  t.md.bulletText = t.assistant;
+  t.md.link = tui::Style::plain().fg(info).attr(tui::AttrUnderline, true);
+  t.md.linkUrl = tui::Style::plain().fg(muted).attr(tui::AttrDim, true);
+  t.md.hr = tui::Style::plain().fg(line);
+  t.md.tableHead = tui::Style::plain().fg(primary).attr(tui::AttrBold, true).attr(tui::AttrUnderline, true);
+  t.md.table = t.assistant;
+  t.md.strike = tui::Style::plain().fg(muted).attr(tui::AttrItalic, true);
+  t.md.math = tui::Style::plain().fg(info).attr(tui::AttrItalic, true);
+  t.md.mathBlock = tui::Style::plain().fg(info).attr(tui::AttrItalic, true);
+  return t;
+}
+
 }  // namespace
 
 void applyTheme(std::string const& name, ThemeOverride const& ov) {
@@ -299,11 +377,15 @@ void applyTheme(std::string const& name, ThemeOverride const& ov) {
       return;
     }
   }
-  // opencode's own theme is the look this UI is modelled on; "dark"/"light"
-  // are kept as aliases so existing settings.json files land on it too.
-  if (name == "dark" || name == "opencode" || name == "light" ||
-      name == "opencode-light") {
-    g_theme = buildOpencodeTheme(name == "light" || name == "opencode-light", &ov);
+  // Ember Signal is our own visual language and the default. "dark"/"light"
+  // are aliases so existing settings.json files land on it too.
+  if (name == "ember" || name == "ember-light" || name == "dark" || name == "light") {
+    g_theme = buildEmberTheme(name == "ember-light" || name == "light", &ov);
+    return;
+  }
+  // The original opencode look is kept for nostalgia / A-B comparison.
+  if (name == "opencode" || name == "opencode-light") {
+    g_theme = buildOpencodeTheme(name == "opencode-light", &ov);
     return;
   }
   bool light = (name == "daylight");  // legacy light palette, kept under a name
@@ -524,6 +606,7 @@ void applyTheme(std::string const& name, ThemeOverride const& ov) {
 }
 
 tui::Color cGold() { return g_theme.gold; }
+tui::Color cInfo() { return g_theme.blue; }  // info/reasoning hue (blue in Signal)
 
 tui::Style stUser() { return g_theme.user; }
 tui::Style stAssistant() { return g_theme.assistant; }
@@ -1220,27 +1303,32 @@ App::PromptLayout App::promptLayout() const {
     return L;
   }
 
-  // opencode caps the home prompt at 75 columns and centers it.
-  int w = L.home ? std::min(75, cols_ - 2 * pad) : cols_ - 2 * pad;
-  if (w < 20) w = cols_ - 2 * pad;
-  if (w < 10) w = 10;
-  L.w = w;
-  L.x = L.home ? std::max(pad, (cols_ - w) / 2) : pad;
+  // ---- Ember Signal Console layout ----------------------------------------
+  // Own geometry, deliberately unlike the opencode card: a 2-column brand
+  // rail on the left, and a full-width console input pinned to the bottom by a
+  // single horizontal rule. The transcript gets everything above the rule.
+  int const railW = 2;
+  int const contentX = railW;
+  int const contentW = std::max(8, cols_ - railW);
 
-  // card rows below the input: blank, metadata, cap, footer.
   auto placeFromBottom = [&]() {
+    // footer (1) + meta (1) + input rows; a rule sits just above the input.
     L.footerY = rows_ - 1;
-    L.inputLast = L.footerY - 4;
-    L.padTop = L.inputLast - L.inpRows;
+    L.metaY = L.footerY - 1;
+    L.inputLast = L.metaY - 1;
+    L.padTop = L.inputLast - L.inpRows;  // first input row
+    L.capY = L.padTop - 1;                 // the rule row
   };
   if (L.home) {
-    int cardH = L.inpRows + 5;
-    int total = 4 + 1 + cardH;  // logo rows + gap + card
-    int top = (rows_ - total) / 2;
-    if (top < 1) top = 1;
-    L.padTop = top + 5;
-    if (L.padTop + cardH > rows_) L.padTop = std::max(1, rows_ - cardH);
-    L.inputLast = L.padTop + L.inpRows;
+    // Home puts the wordmark near the top of the content area; the console stays
+    // pinned to the bottom so both views share one input geometry.
+    int logoH = 6;  // wordmark (4) + rule (1) + subtitle (1)
+    L.footerY = rows_ - 1;
+    L.metaY = L.footerY - 1;
+    L.inputLast = L.metaY - 1;
+    L.padTop = L.inputLast - L.inpRows;
+    L.capY = L.padTop - 1;
+    L.homeLogoY = std::min(std::max(2, L.padTop - logoH - 1), rows_ - logoH);
   } else {
     placeFromBottom();
     while (L.padTop < 1 && L.inpRows > 1) {
@@ -1249,95 +1337,133 @@ App::PromptLayout App::promptLayout() const {
     }
     if (L.padTop < 0) L.padTop = 0;
   }
-  L.metaY = L.inputLast + 2;
-  L.capY = L.metaY + 1;
-  L.footerY = L.capY + 1;
-  // One blank row above the transcript, one blank row between it and the card.
-  int top = 1;
-  int h = L.padTop - top - 1;
+  L.x = contentX;
+  L.w = contentW;
+  int const top = 1;
+  int h = L.capY - top;
   if (h < 1) h = 1;
   L.convoH = h;
   return L;
 }
 
-// opencode's home wordmark: two halves (muted left, bright bold right) whose
-// "_" / "^" / "~" cells are filled with a 25%-tint shadow of the canvas.
+// Ember Signal wordmark: the five letters E M B E R drawn as 4-row block
+// glyphs (█/▀/▄). Each letter is split down the middle: the left half is the
+// primary green, the right half the info blue — the two-hue brand signature.
+// On a narrow screen we fall back to a compact "▍Ember" text mark.
 void App::drawHomeLogo(int x, int w, int lastY) {
-  static char const* left[4] = {
-      "                   ",
-      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 "
-      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x84",
-      "\xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88^^^ \xE2\x96\x88__\xE2\x96\x88",
-      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 "
-      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x80~~\xE2\x96\x80",
+  // Each glyph: 7 columns wide, 4 rows tall. '#' = full block, '^' = upper
+  // half, 'v' = lower half, ' ' = empty. Left half (cols 0..2) primary,
+  // right half (cols 3..6) info.
+  static char const* kGlyphs[][4] = {
+      {  // E
+        "^^^^^^^",
+        "###    ",
+        "#####  ",
+        "###  ###",
+      },
+      {  // M
+        "##   ##",
+        "#######",
+        "## # ##",
+        "##   ##",
+      },
+      {  // B
+        "###### ",
+        "##   ##",
+        "#####  ",
+        "##   ##",
+      },
+      {  // E
+        "^^^^^^^",
+        "###    ",
+        "#####  ",
+        "###  ###",
+      },
+      {  // R
+        "###### ",
+        "##   ##",
+        "#####  ",
+        "##   ##",
+      },
   };
-  static char const* right[4] = {
-      "             \xE2\x96\x84     ",
-      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 "
-      "\xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88 \xE2\x96\x88\xE2\x96\x80\xE2\x96\x80\xE2\x96\x88",
-      "\xE2\x96\x88___ \xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88__\xE2\x96\x88 \xE2\x96\x88^^^",
-      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 "
-      "\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80 \xE2\x96\x80\xE2\x96\x80\xE2\x96\x80\xE2\x96\x80",
-  };
-  int const logoW = 19 + 1 + 19;
-  if (w < logoW || lastY < 4) return;
+  int const glyphW = 7, glyphH = 4, gap = 1;
+  int const logoW = 5 * glyphW + 4 * gap;  // 39 columns
+  if (w < logoW || lastY < glyphH) {
+    // Compact fallback: a primary-colored ▌ bar + "Ember" in text.
+    if (lastY >= 1 && w >= 6) {
+      tui::Style mark = tui::Style::plain().fg(cAgent()).attr(tui::AttrBold, true);
+      int sx = x + std::max(0, (w - 6) / 2);
+      screen_.put(sx, lastY - 1, 0x258D, mark);  // ▌
+      screen_.putText(sx + 1, lastY - 1, "Ember", tui::Style::plain().fg(cTextBase()).attr(tui::AttrBold, true));
+    }
+    return;
+  }
   int x0 = x + (w - logoW) / 2;
   if (x0 < x) x0 = x;
-  auto tint = [](tui::Color base, tui::Color fg) {
-    auto mix = [](uint8_t a, uint8_t b) { return (uint8_t)(a + ((int)b - (int)a) / 4); };
-    return tui::Color::rgb(mix(base.r(), fg.r()), mix(base.g(), fg.g()), mix(base.b(), fg.b()));
-  };
-  auto drawHalf = [&](char const* line, int px, int py, tui::Color fg, tui::Color shadow, bool bold) {
-    int cx = px;
-    for (size_t i = 0; line[i];) {
-      size_t con = 0;
-      uint32_t cp = tui::utf8Decode(line + i, strlen(line + i), con);
-      if (con == 0) con = 1;
-      i += con;
-      tui::Style st = tui::Style::plain().fg(fg);
-      if (bold) st.attr(tui::AttrBold, true);
-      uint32_t out = cp;
-      if (cp == '_') {
-        out = ' ';
-        st.bg(shadow);
-      } else if (cp == '^') {
-        out = 0x2580;  // ▀ upper half block
-        st.bg(shadow);
-      } else if (cp == '~') {
-        out = 0x2580;
-        st.fg(shadow);
-      } else if (cp == ',') {
-        out = 0x2584;  // ▄ lower half block
-        st.fg(shadow);
+  tui::Color green = cAgent();
+  tui::Color blue = cInfo();
+  for (int g = 0; g < 5; g++) {
+    for (int r = 0; r < glyphH; r++) {
+      int py = lastY - (glyphH - 1) + r;
+      char const* row = kGlyphs[g][r];
+      for (int c = 0; c < glyphW; c++) {
+        char ch = row[c];
+        if (ch == ' ') continue;
+        uint32_t out = ch == '^' ? 0x2580 : ch == 'v' ? 0x2584 : 0x2588;  // ▀ ▄ █
+        tui::Color col = c < 3 ? green : blue;
+        tui::Style st = tui::Style::plain().fg(col).attr(tui::AttrBold, true);
+        screen_.put(x0 + g * (glyphW + gap) + c, py, out, st);
       }
-      screen_.put(cx, py, out, st);
-      cx += (cp >= 0x20 && cp < 0x7F) ? 1 : std::max(1, (int)tui_ww::wcwidth(cp));
     }
-  };
-  tui::Color bg = cBgBase();
-  tui::Color lfg = cTextMuted(), rfg = cTextBase();
-  tui::Color lshadow = tint(bg, lfg), rshadow = tint(bg, rfg);
-  for (int r = 0; r < 4; r++) {
-    int py = lastY - 3 + r;
-    drawHalf(left[r], x0, py, lfg, lshadow, false);
-    drawHalf(right[r], x0 + 20, py, rfg, rshadow, true);
+  }
+  // Brand baseline: a thin rule and a one-line subtitle under the wordmark.
+  int ry = lastY + 1;
+  if (ry < screen_.rows()) {
+    int rx = x0, rw = logoW;
+    for (int i = 0; i < rw; i++) screen_.put(rx + i, ry, 0x2500, stRule());  // ─
+    std::string sub = " ember \xC2\xB7 signal ";
+    int subx = rx + (rw - tui::utf8Width(sub)) / 2;
+    if (subx >= 0 && ry + 1 < screen_.rows())
+      screen_.putText(subx, ry + 1, sub.c_str(), tui::Style::plain().fg(cTextMuted()));
   }
 }
 
-// A user turn is opencode's raised card: a "┃" rail in the agent color, two
-// columns of padding, one blank padded row above and below, and a solid
-// raised background that drawTextView extends across the full width.
+// The Signal brand rail: a 2-column vertical strip on the far left that is
+// present on every page. It carries a green top block, a blue info dot, and
+// a thin vertical line down the middle — a fixed anchor so the UI reads as one
+// instrument panel rather than a stack of floating cards.
+void App::drawSignalRail(int rows) {
+  if (rows <= 0) return;
+  tui::Style primarySt = tui::Style::plain().fg(cAgent()).attr(tui::AttrBold, true);
+  tui::Style infoSt = tui::Style::plain().fg(cInfo());
+  tui::Style lineSt = tui::Style::plain().fg(cTextMuted());
+  // Column 0: solid top block, then a thin rail for the rest of the height.
+  screen_.put(0, 0, 0x2588, primarySt);  // █
+  screen_.put(1, 0, 0x2588, infoSt);
+  for (int y = 1; y < rows - 1; y++) {
+    screen_.put(0, y, 0x2502, lineSt);  // │
+    if (y == 1) screen_.put(1, y, 0x25CF, infoSt);  // ● status dot near top
+    else screen_.put(1, y, ' ', tui::Style::plain());
+  }
+  screen_.put(0, rows - 1, 0x2588, primarySt);
+  screen_.put(1, rows - 1, 0x2588, infoSt);
+}
+
+// A user turn in Signal is a green "┃" rail plus indented text — no filled
+// card. The assistant answers with a blue "·" gutter, so turns are told apart
+// by their rail color, not a background slab.
 void App::appendUserCard(std::string const& text) {
   if (convo_.streaming()) convo_.endStream();
-  std::string body = "\n" + text + "\n";
-  convo_.appendGutter(body, stCard(), "\xE2\x94\x83", stRailCard(), 2);
+  // Signal: rail + indent, no filled card. The body keeps the normal text
+  // color; only the ┃ gutter is primary green.
+  convo_.appendGutter(text + "\n", stAssistant(), "\xE2\x94\x83", stRailCard(), 2);
 }
 
 void App::overlayChrome(std::string const& title, std::string const& rightTag) {
   tui::drawPageHeader(screen_, tui::Rect{0, 0, cols_, 1}, title, rightTag,
                       stHeader(), stHeaderDim());
   tui::drawFadedRule(screen_, 1, cols_, stRule(),
-                     tui::Color::rgb(120, 90, 60), tui::Color::rgb(60, 60, 30), 20);
+                     cAgent(), cInfo(), 16);
 }
 
 void App::beginStream(tui::Style st) {
@@ -2425,6 +2551,7 @@ void App::runCommand(std::string const& line) {
   }
   if (rest == "usage" || rest == "cost") {
     usageOpen_ = true;
+    forceFull_ = true;
     return;
   }
   if (rest == "plugin" || rest.rfind("plugin ", 0) == 0) {
@@ -2545,10 +2672,11 @@ void App::runCommand(std::string const& line) {
   }
   if (rest.rfind("theme ", 0) == 0) {
     std::string name = rest.substr(6);
-    if (name != "opencode" && name != "opencode-light" && name != "dark" &&
-        name != "light" && name != "terminal" && name != "nord" &&
-        name != "gruvbox" && name != "dracula" && name != "solarized") {
-      setStatus("theme: opencode | opencode-light | terminal | nord | gruvbox | dracula | solarized");
+    if (name != "ember" && name != "ember-light" && name != "dark" &&
+        name != "light" && name != "opencode" && name != "opencode-light" &&
+        name != "terminal" && name != "nord" && name != "gruvbox" &&
+        name != "dracula" && name != "solarized") {
+      setStatus("theme: ember | ember-light | terminal | nord | gruvbox | dracula | solarized");
       return;
     }
     cfg_.theme = name;
@@ -2919,6 +3047,7 @@ void App::handleEvent(tui::Event const& e) {
     }
     if (e.ch == tui::KeyCtrlU) {
       usageOpen_ = true;
+      forceFull_ = true;
       return;
     }
     if (e.ch == tui::KeyCtrlP) {
@@ -3150,6 +3279,7 @@ void App::openSettings() {
   settingsForm_.setGroup("behavior", 6, 4);
   settingsForm_.setGroup("tools", 10, 0);
   settingsOpen_ = true;
+  forceFull_ = true;  // full repaint on open so no cell from the old page survives
   setStatus("settings: \xE2\x86\x91\xE2\x86\x93 move, Enter edit/toggle, Ctrl+S save, Esc close");
 }
 
@@ -3227,6 +3357,7 @@ void App::openTrajectory() {
   if (settingsOpen_) return;
   rebuildTrajList();
   trajOpen_ = true;
+  forceFull_ = true;
   trajDetail_ = false;
   trajDetailText_.clear();
   setStatus("trajectory: " + (traj_.path().empty() ? "in-memory (no --trace file)" : traj_.path()));
@@ -3379,6 +3510,7 @@ void App::openSessions() {
   sessPreviewScroll_ = 0;
   input_.clear();
   sessOpen_ = true;
+  forceFull_ = true;
   sessRenaming_ = false;
   setStatus("sessions: " + cfg_.sessionDir);
 }
@@ -3952,7 +4084,7 @@ CmdDef const kCommands[] = {
     {"new", "开始新会话", "", false},
     {"compact", "压缩上下文(减少 token 用量)", "", false},
     {"model", "切换模型(服务商随分组自动切换) NAME|编号|add|rm|fetch", "", true},
-    {"theme", "切换主题 dark|light|terminal|nord|gruvbox|dracula|solarized", "", true},
+    {"theme", "切换主题 ember|ember-light|terminal|nord|gruvbox|dracula|solarized", "", true},
     {"mode", "切换运行模式 standard|minimal|ptc|creator", "", true},
     {"think", "模型思考强度 auto|none|minimal|low|medium|high|max", "", true},
     {"mcp", "MCP 服务器连接状态", "", false},
@@ -4038,7 +4170,7 @@ void App::printHelp(bool firstRun) {
   cmd("  /clear       清空对话    /compact 压缩上下文    /new 新会话");
   cmd("  /json        切换 JSON 模式    /model NAME 切换模型");
   cmd("  /model       分组模型列表(settings.json 配 providers/groups)  /model add|rm NAME");
-  cmd("  /theme NAME  主题 opencode|opencode-light|terminal|nord|gruvbox|dracula|solarized");
+  cmd("  /theme NAME  主题 ember|ember-light|terminal|nord|gruvbox|dracula|solarized");
   cmd("  /mode NAME   模式 standard|minimal|ptc|creator");
   cmd("  /think NAME  思考强度 auto|none|minimal|low|medium|high|max(auto=不发参数)");
   cmd("  /think NAME  模型思考强度 auto|none|minimal|low|medium|high|max (auto=不发参数)");
@@ -4118,7 +4250,7 @@ App::ArgSug App::argSuggest(std::string const& text) const {
     pool = modelChoices();
     if (pool.empty()) pool = modelList_;
   } else if (cmd == "theme") {
-    pool = {"opencode", "opencode-light", "terminal", "nord", "gruvbox", "dracula", "solarized"};
+    pool = {"ember", "ember-light", "terminal", "nord", "gruvbox", "dracula", "solarized"};
   } else if (cmd == "mode") {
     pool = {"standard", "minimal", "ptc", "creator"};
   } else if (cmd == "think") {
@@ -4241,6 +4373,7 @@ void App::openCommandPalette() {
     input_.setText(cmdFilter_);
   cmdSel_ = 0;
   cmdOpen_ = true;
+  forceFull_ = true;
 }
 
 void App::execCommandPalette() {
@@ -4433,6 +4566,8 @@ void App::render() {
   // the prompt card and raised turn cards paint a background. Filling is
   // diff-aware, so steady-state frames only dirty cells that actually change.
   screen_.fill(screen_.bounds(), tui::Cell{});
+  // Signal brand rail is drawn on every page, before any page content.
+  if (!L.compact) drawSignalRail(rows_);
 
   // ---- session browser page (full-screen overlay) --------------------------
   if (sessOpen_) {
@@ -4532,7 +4667,7 @@ void App::render() {
       scrollTag = " \xE2\x86\x91" + std::to_string(count - ch - first) + " ";
     drawTextView(screen_, convoBox, convo_, first, stAssistant());
   } else {
-    drawHomeLogo(L.x, L.w, L.padTop - 2);
+    drawHomeLogo(L.x, L.w, L.homeLogoY + 3);
   }
 
   // ---- prompt card --------------------------------------------------------
@@ -4549,7 +4684,7 @@ void App::render() {
   int const textX = L.compact ? L.x + 2 : L.x + 3;
   int textW = L.w - (textX - L.x) - (L.compact ? 1 : 2);
   if (textW < 2) textW = 2;
-  int const inputFirst = L.compact ? L.padTop : L.padTop + 1;
+  int const inputFirst = L.padTop;  // Signal: console input starts on its first row
   input_.setBox(tui::Rect(textX, inputFirst, textW, L.inpRows));
 
   // The prompt's hint line: the pending question wins, then opencode's
@@ -4586,8 +4721,15 @@ void App::render() {
       screen_.fill(tui::Rect(L.x, y, L.w, 1), cell);
       screen_.put(railX, y, uni ? 0x2503 : '|', stRailPrompt());
     }
-    // Input, with opencode's placeholder while the buffer is empty.
-    input_.render(screen_, "", stPromptCard(), stInputText().bg(cBgPrompt()),
+    // Signal console rule: one horizontal line separates the transcript from
+    // the input. It is the only "border" in this language — no box corners.
+    if (L.capY >= 0 && L.capY < rows_) {
+      tui::Style ruleSt = tui::Style::plain().fg(cAgent());
+      for (int c = L.x; c < L.x + L.w && c < cols_; c++)
+        screen_.put(c, L.capY, uni ? 0x2501 : '-', ruleSt);  // ━
+    }
+    // Input, with the Signal "▸" send marker as the prompt glyph.
+    input_.render(screen_, uni ? "\xE2\x96\xB8 " : "> ", stPromptCard(), stInputText().bg(cBgPrompt()),
                   tui::Style::plain().fg(cBgPrompt()).bg(cTextBase()),
                   placeholder.c_str(), stPromptDim());
 
@@ -4601,25 +4743,18 @@ void App::render() {
       mx += displayWidth(t);
       room -= displayWidth(t);
     };
-    seg("Build", tui::Style::plain().fg(cAgent()).bg(cBgPrompt()));
+    seg("\xE2\x96\x8C ember", tui::Style::plain().fg(cAgent()).bg(cBgPrompt()).attr(tui::AttrBold, true));
     seg(" \xC2\xB7 ", stPromptDim());
     seg(cfg_.model, stPromptCard());
     std::string prov = providerLabel();
     if (!prov.empty()) seg(" " + prov, stPromptDim());
     if (!thinkTag.empty())
-      seg(thinkTag, tui::Style::plain().fg(cGold()).bg(cBgPrompt()).attr(tui::AttrBold, true));
+      seg(thinkTag, tui::Style::plain().fg(cInfo()).bg(cBgPrompt()).attr(tui::AttrBold, true));
     if (cfg_.jsonMode) seg(" [json]", stPromptDim());
     seg(ctxTag, stPromptDim());
 
-    // Bottom cap: a half-height shadow row, exactly like opencode's prompt.
-    // Palette themes ("terminal") leave the canvas at the terminal's own
-    // background, so there is no card color to cast a shadow with.
-    if (L.capY >= 0 && L.capY < rows_ && cBgPrompt().mode() != 0) {
-      screen_.put(railX, L.capY, uni ? 0x2579 : '|',
-                  tui::Style::plain().fg(cBgPrompt()));
-      for (int c = L.x + 1; c < L.x + L.w && c < cols_; c++)
-        screen_.put(c, L.capY, uni ? 0x2580 : ' ', tui::Style::plain().fg(cBgPrompt()));
-    }
+    // Signal has no bottom card edge: the metadata row and footer below the
+    // input simply sit on the canvas, separated by spacing instead of a line.
 
     // Footer: location or transient status on the left, build tag on the right.
     if (L.footerY >= 0 && L.footerY < rows_) {

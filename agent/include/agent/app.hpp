@@ -77,7 +77,7 @@ struct AppConfig {
   // frontend / scripts). Commands on stdin, events on stdout, one JSON per line.
   bool serveMode = false;
   bool shellEnabled = true;
-  std::string theme = "dark";  // "dark" | "light" | "terminal" color preset
+  std::string theme = "ember";  // "ember" | "ember-light" | "terminal" ... color preset
   ThemeOverride themeOverride; // optional color overrides for palette themes
   std::string sessionPath;  // non-empty: persist/resume one explicit file (legacy --session)
   std::string sessionDir;   // non-empty: multi-session dir; files named <dir>/<id>.json
@@ -198,10 +198,13 @@ class App {
     int inpRows = 1;
     int padTop = 0, inputLast = 0;
     int metaY = -1, capY = -1, footerY = -1;
+    int homeLogoY = -1;  // top row of the Signal home wordmark
+    int railW = 2;      // width of the left brand rail
     int convoH = 1;
   };
   PromptLayout promptLayout() const;
   void drawHomeLogo(int x, int w, int lastY);
+  void drawSignalRail(int rows);  // left brand rail, present on every page
   void appendUserCard(std::string const& text);
   std::string cwdLabel() const;
   std::string providerLabel() const;

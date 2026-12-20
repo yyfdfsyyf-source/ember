@@ -402,7 +402,7 @@ std::vector<tui::Field> buildSettingsFields(AppConfig const& cfg,
   f.label = "theme";
   f.tag = "theme";
   f.value = cfg.theme;
-  f.hint = "dark | light | terminal | nord | gruvbox | dracula | solarized";
+  f.hint = "ember | ember-light | terminal | nord | gruvbox | dracula | solarized";
   fields.push_back(f);
 
   f = tui::Field{};
