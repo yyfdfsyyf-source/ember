@@ -1081,6 +1081,7 @@ std::string App::runSubagent(std::string const& description, std::string const& 
   opts.jsonMode = false;
   opts.toolResultCap = cfg_.toolResultCap;
   opts.prune = cfg_.pruneBeforeSend;
+  opts.cancel = cancelFlag_;  // propagate cancellation from the parent turn
   applyThinking(opts);
   opts.systemPrompt =
       "You are a subagent completing a delegated task" +
@@ -1182,6 +1183,8 @@ std::string App::runSubagentsParallel(std::string const& tasksJson) {
   for (size_t t = 0; t < threads; t++) {
     pool.emplace_back([this, &items, &results, &next]() {
       for (;;) {
+        // Do not start new work once the parent turn has been cancelled.
+        if (cancelFlag_ && cancelFlag_->load(std::memory_order_relaxed)) break;
         size_t i = next.fetch_add(1);
         if (i >= items.size()) break;
         results[i] =

@@ -1,5 +1,7 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,12 @@ struct ChatOptions {
   std::string systemPrompt;               // optional system message prepended
   size_t toolResultCap = 0;               // bytes; 0 = unlimited (tool-result cap)
   bool prune = true;                      // drop redundant tool output before sending
+
+  // Phase 1 network controls. cancel may be set from another thread; the
+  // transport aborts at the next chunk boundary and chat() returns -3.
+  std::shared_ptr<std::atomic<bool>> cancel;
+  int idleTimeoutSec = 60;                // max gap between two stream chunks
+  int totalTimeoutSec = 600;              // whole-request cap (0 = unlimited)
 };
 
 enum class StreamKind : uint8_t {
@@ -52,6 +60,7 @@ enum class StreamKind : uint8_t {
   TurnComplete,  // terminal marker pushed by the app worker (not the client)
   Background,    // a background task finished on its own (or timed out)
   Models,        // async /model fetch done; turnRc=0 ok, text=joined model ids
+  Reset,         // discard the in-progress assistant block before a retry
 };
 
 struct StreamEvent {
@@ -64,6 +73,8 @@ struct StreamEvent {
   std::string error;
   int turnRc = 0;                       // TurnComplete: result code from runTurn
   std::vector<Message> turnMessages;    // TurnComplete: final conversation state
+  int errorCode = 0;                    // Error: HTTP status or NetError ordinal
+  bool retryable = false;               // Error: caller may retry the request
 };
 
 }  // namespace agent
