@@ -134,8 +134,12 @@ class Input {
   void insertText(std::string const& t);
   // Inserts a newline at the cursor (Shift/Alt/Ctrl+Enter).
   void insertNewline();
-  // Number of visual rows the current buffer occupies (1 + #newlines).
-  int rowCount() const;
+  // Number of visual rows the buffer occupies at `width` columns (soft-wraps
+  // long lines). width <= 0 uses box_.w. Each explicit '\n' starts a new
+  // paragraph; paragraphs wider than the available space wrap onto extra rows.
+  int rowCount(int width = 0) const;
+  // Visual row (0-based, soft-wrap aware) the caret currently sits on.
+  int cursorDisplayRow(int width = 0) const;
 
   // History recall without a key event (used by mouse-wheel over the input
   // line, and by the Form editor). `dir` > 0 walks back (older), < 0 forward.

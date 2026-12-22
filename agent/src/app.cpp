@@ -1282,12 +1282,18 @@ std::string App::providerLabel() const {
 // matter how many rows the input grows to.
 App::PromptLayout App::promptLayout() const {
   PromptLayout L;
-  int pad = cols_ < 44 ? 1 : 2;
   L.home = convo_.lineCount() == 0 && rows_ >= 12 && cols_ >= 24;
   L.compact = rows_ < 9 || cols_ < 24;
-  int inpRows = asking() ? 1 : input_.rowCount();
+  // Measure the input's soft-wrapped height at the width it will actually get.
+  // Computing geometry first avoids the chicken-and-egg of "height needs width,
+  // width needs layout": both are pure functions of cols_ and compact here.
+  int const gx = L.compact ? 0 : 2;
+  int const gw = std::max(8, cols_ - gx);
+  int const gtextX = gx + (L.compact ? 2 : 3);
+  int const gtextW = std::max(2, gw - (gtextX - gx) - (L.compact ? 1 : 2));
+  int inpRows = asking() ? 1 : input_.rowCount(gtextW);
   if (inpRows < 1) inpRows = 1;
-  int maxInp = std::max(1, std::min(8, rows_ / 3));
+  int maxInp = std::max(1, std::min(12, (rows_ - 4) / 2));
   if (inpRows > maxInp) inpRows = maxInp;
   L.inpRows = inpRows;
 
@@ -4684,8 +4690,10 @@ void App::render() {
   int const textX = L.compact ? L.x + 2 : L.x + 3;
   int textW = L.w - (textX - L.x) - (L.compact ? 1 : 2);
   if (textW < 2) textW = 2;
-  int const inputFirst = L.padTop;  // Signal: console input starts on its first row
-  input_.setBox(tui::Rect(textX, inputFirst, textW, L.inpRows));
+  // Input renders bottom-aligned: box_.y is the last visible row, so the card
+  // grows upward from the metadata row as the wrapped text needs more lines.
+  int const inputLast = L.padTop + L.inpRows - 1;
+  input_.setBox(tui::Rect(textX, inputLast, textW, L.inpRows));
 
   // The prompt's hint line: the pending question wins, then opencode's
   // placeholder. Shared by both layouts so the compact terminal is not left

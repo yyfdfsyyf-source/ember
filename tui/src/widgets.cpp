@@ -489,10 +489,61 @@ void drawTextView(Screen& s, Rect box, TextView const& tv, int scroll, Style bas
 // ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
-int Input::rowCount() const {
-  int rows = 1;
-  for (char c : buf_) if (c == '\n') rows++;
-  return rows;
+// One displayed row of the input: a byte range [begin,end) inside buf_.
+struct InputRow {
+  size_t begin = 0, end = 0;
+};
+
+// Lay out buf_ into soft-wrapped display rows at `width` visible columns.
+// A width <= 0 means "no wrapping" (one row per paragraph) for callers that
+// only have a logical-row concept.
+static std::vector<InputRow> layoutInputRows(std::string const& buf, int width) {
+  std::vector<InputRow> out;
+  auto emit = [&](size_t b, size_t e) { out.push_back(InputRow{b, e}); };
+  for (size_t i = 0; i <= buf.size();) {
+    // Find this paragraph's byte range.
+    size_t nl = buf.find('\n', i);
+    size_t pend = (nl == std::string::npos) ? buf.size() : nl;
+    if (width <= 0) {
+      emit(i, pend);
+    } else {
+      int col = 0;
+      size_t seg = i;
+      for (size_t j = i; j < pend;) {
+        size_t con = 0;
+        uint32_t cp = utf8Decode(buf.data() + j, pend - j, con);
+        if (con == 0) con = 1;
+        int w = (int)tui_ww::wcwidth(cp);
+        if (w < 0) w = 1;
+        if (col + w > width && col > 0) {
+          emit(seg, j);
+          col = 0;
+          seg = j;
+        }
+        col += w;
+        j += con;
+      }
+      emit(seg, pend);
+    }
+    if (nl == std::string::npos) break;
+    i = nl + 1;
+  }
+  if (out.empty()) out.push_back(InputRow{0, 0});
+  return out;
+}
+
+int Input::rowCount(int width) const {
+  int w = width > 0 ? width : box_.w;
+  return (int)layoutInputRows(buf_, w).size();
+}
+
+int Input::cursorDisplayRow(int width) const {
+  int w = width > 0 ? width : box_.w;
+  auto rows = layoutInputRows(buf_, w);
+  for (size_t i = 0; i < rows.size(); i++)
+    if (cursor_ >= (int)rows[i].begin && cursor_ <= (int)rows[i].end)
+      return (int)i;
+  return (int)rows.size() - 1;
 }
 
 int Input::lineStart(int row) const {
@@ -700,99 +751,70 @@ void Input::render(Screen& s, char const* prompt, Style promptSt, Style textSt, 
   }
   int avail = box_.w - promptW;
   if (avail <= 0) avail = 1;
-  int bufRows = rowCount();
-  int maxShow = box_.h > 0 ? box_.h : 1;
-  if (bufRows > maxShow) bufRows = maxShow;
-  // find the first buffer row to show so the cursor row stays visible
-  int cr = cursorRow();
-  int lastBuf = rowCount() - 1;
+  auto rows = layoutInputRows(buf_, avail);
+  int const totalRows = (int)rows.size();
+  int bufRows = std::min(totalRows, box_.h > 0 ? box_.h : 1);
+  int const cr = cursorDisplayRow(avail);  // visible row holding the caret
   int firstRow = 0;
-  if (rowCount() > bufRows) {
+  if (totalRows > bufRows) {
     firstRow = cr - (bufRows - 1);
     if (firstRow < 0) firstRow = 0;
-    if (firstRow + bufRows > rowCount()) firstRow = rowCount() - bufRows;
+    if (firstRow + bufRows > totalRows) firstRow = totalRows - bufRows;
   }
   for (int r = 0; r < bufRows; r++) {
     int br = firstRow + r;
-    if (br > lastBuf) break;
+    if (br >= totalRows) break;
     int ry = y - (bufRows - 1 - r);  // bottom-aligned: last line at row y
-    if (ry < 0) continue;
-    if (ry >= s.rows()) continue;
-    int start = lineStart(br);
-    int end = lineEnd(br);
-    // prompt only on the topmost visible line
-    if (r == 0) {
+    if (ry < 0 || ry >= s.rows()) continue;
+    InputRow const& row = rows[(size_t)br];
+    // Prompt glyph only on the first displayed row; continuation rows keep the
+    // leading columns blank (the caller already painted the card background).
+    if (br == 0) {
       int pw = box_.w - 1;
       s.putText(x, ry, prompt, promptSt, &pw);
     } else {
       s.putText(x, ry, "  ", textSt);
     }
-    // horizontal scroll anchored to the cursor row
-    if (br == cursorRow()) clampScroll(avail, start);
-    int scx = (br == cursorRow()) ? scrollX_ : 0;
-    // find byte offset of column scx within this line
-    size_t vstart = (size_t)start;
-    {
-      int col = 0;
-      for (size_t j = (size_t)start; j < (size_t)end;) {
-        size_t con = 0;
-        uint32_t cp = utf8Decode(buf_.data() + j, (size_t)end - j, con);
-        int w = (int)tui_ww::wcwidth(cp);
-        if (w < 0) w = 1;
-        if (col + w > scx) break;
-        col += w;
-        j += con;
-        vstart = j;
-      }
-    }
-    // trim to box width
-    size_t vend = vstart;
+    std::string vis = buf_.substr(row.begin, row.end - row.begin);
+    s.putText(x + promptW, ry, vis.c_str(), textSt);
+    // Erase trailing cells so a shortened buffer leaves no ghost glyph.
     int colEnd = 0;
-    for (size_t j = vstart; j < (size_t)end;) {
-      if (colEnd >= avail) break;
+    for (size_t j = row.begin; j < row.end;) {
       size_t con = 0;
-      uint32_t cp = utf8Decode(buf_.data() + j, (size_t)end - j, con);
+      uint32_t cp = utf8Decode(buf_.data() + j, row.end - j, con);
       int w = (int)tui_ww::wcwidth(cp);
       if (w < 0) w = 1;
-      if (colEnd + w > avail) break;
       colEnd += w;
-      vend = j + con;
       j += con;
     }
-    std::string vis(buf_.substr(vstart, vend - vstart));
-    s.putText(x + promptW, ry, vis.c_str(), textSt);
-    // Erase residual glyphs past the visible text: the Screen keeps stale
-    // cells, so a shortened buffer would otherwise leave ghost characters
-    // (e.g. after Backspace/Delete) painted with the cursor's highlight.
-    {
-      int tx = x + promptW + colEnd;
-      int xend = x + box_.w;
-      for (int cc = tx; cc < xend; cc++) s.put(cc, ry, ' ', textSt);
-    }
-    // Placeholder hint (opencode-style "Ask anything…") when the buffer is
-    // empty; drawn after the erase pass so it survives, and before the cursor
-    // so the block cursor still reads at the insertion point.
-    if (buf_.empty() && placeholder && *placeholder) {
+    for (int cc = x + promptW + colEnd; cc < x + box_.w; cc++)
+      s.put(cc, ry, ' ', textSt);
+    // Placeholder on the first empty row.
+    if (buf_.empty() && br == 0 && placeholder && *placeholder) {
       int pw2 = avail;
       s.putText(x + promptW, ry, placeholder, placeholderSt, &pw2);
     }
-    // cursor
-    if (br == cursorRow()) {
-      int curVis = rowColCells(br, cursor_) - scx;
-      int cx = x + promptW + curVis;
+    // Cursor on its display row, at the cell offset within that row.
+    if (br == cr) {
+      int curCells = 0;
+      for (size_t j = row.begin; j < (size_t)cursor_ && j < row.end;) {
+        size_t con = 0;
+        uint32_t cp = utf8Decode(buf_.data() + j, row.end - j, con);
+        int w = (int)tui_ww::wcwidth(cp);
+        if (w < 0) w = 1;
+        curCells += w;
+        j += con;
+      }
+      int cx = x + promptW + curCells;
       if (cx >= x + box_.w) cx = x + box_.w - 1;
       if (cx < 0) cx = 0;
       cursorScreenX_ = cx;
       cursorScreenY_ = ry;
       if (cx >= 0 && cx < s.cols()) {
-        // If the cursor lands on the second half of a wide glyph, paint the
-        // highlight on the leading cell instead. Otherwise put()'s new cont
-        // cleanup would erase the wide glyph's first half (and the terminal
-        // would show a half-clipped character).
         if (cx > 0 && s.cell(cx, ry).cont) cx--;
         uint32_t cc = s.cell(cx, ry).ch;
         s.put(cx, ry, cc ? cc : ' ', cursorSt);
-        if (cc) s.cell(cx, ry).st = cursorSt;  // reverse-video over existing glyph
+        if (cc) s.cell(cx, ry).st = cursorSt;
       }
     }
   }
