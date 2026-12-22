@@ -1,8 +1,10 @@
 // Tests for the tool registry + built-in tools (shell/file/web).
 #include "agent/mode.hpp"
 #include "agent/tools.hpp"
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 static int failures = 0;
 static int checks = 0;
@@ -320,6 +322,67 @@ int main() {
     CHECK(calls == 2);
     CHECK(out2.find("denied-outside") == std::string::npos);
     std::remove("agent_ws_ok.txt");
+  }
+  {
+    // Reliability: concurrent run()/find()/override()/revert()/add()/remove()
+    // from multiple threads must be safe (no iterator/reference invalidation,
+    // no deadlock). The registry copies what it needs under its mutex and runs
+    // the tool body unlocked.
+    agent::ToolRegistry reg;
+    std::atomic<int> calls{0};
+    {
+      agent::Tool t;
+      t.name = "conc";
+      t.description = "concurrency probe";
+      t.enabled = true;
+      t.run = [&calls](std::string const&) {
+        calls.fetch_add(1, std::memory_order_relaxed);
+        return std::string("{\"ok\":true}");
+      };
+      reg.add(t);
+    }
+    CHECK(reg.run("conc", "{}").find("true") != std::string::npos);  // warm-up
+    std::atomic<bool> stop{false};
+    std::atomic<int> badResults{0};
+    std::vector<std::thread> threads;
+    for (int r = 0; r < 4; r++) {
+      threads.emplace_back([&]() {
+        while (!stop.load(std::memory_order_relaxed)) {
+          std::string out = reg.run("conc", "{}");
+          if (out.find("true") == std::string::npos)
+            badResults.fetch_add(1, std::memory_order_relaxed);
+          (void)reg.find("conc");
+          (void)reg.names();
+          (void)reg.enabledNames();
+          (void)reg.toolsJson({"conc"});
+          reg.setEnabled("conc", true);
+        }
+      });
+    }
+    threads.emplace_back([&]() {
+      for (int i = 0; i < 200; i++) {
+        agent::Tool patch;
+        patch.description = "patched";
+        patch.run = [](std::string const&) { return std::string("{\"patched\":true}"); };
+        reg.override("conc", patch);
+        std::string out = reg.run("conc", "{}");
+        if (out.find("true") == std::string::npos)
+          badResults.fetch_add(1, std::memory_order_relaxed);
+        reg.revert("conc");
+        agent::Tool tmp;
+        tmp.name = "conc_tmp";
+        tmp.enabled = true;
+        tmp.run = [](std::string const&) { return std::string("{}"); };
+        reg.add(tmp);
+        reg.remove("conc_tmp");
+      }
+      stop.store(true, std::memory_order_relaxed);
+    });
+    for (auto& th : threads) th.join();
+    CHECK(badResults.load() == 0);
+    CHECK(calls.load() > 0);
+    CHECK(reg.find("conc_tmp") == nullptr);
+    CHECK(reg.find("conc") != nullptr);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

@@ -134,29 +134,96 @@ std::string stripPathPrefix(std::string const& name, int strip) {
 // ToolRegistry
 // ---------------------------------------------------------------------------
 
+ToolRegistry::ToolRegistry(ToolRegistry&& other) {
+  std::lock_guard<std::mutex> lk(other.mu_);
+  tools_ = std::move(other.tools_);
+  overridden_ = std::move(other.overridden_);
+  cache_ = std::move(other.cache_);
+  guard_ = std::move(other.guard_);
+}
+
+ToolRegistry& ToolRegistry::operator=(ToolRegistry&& other) {
+  if (this == &other) return *this;
+  std::scoped_lock lk(mu_, other.mu_);
+  tools_ = std::move(other.tools_);
+  overridden_ = std::move(other.overridden_);
+  cache_ = std::move(other.cache_);
+  guard_ = std::move(other.guard_);
+  return *this;
+}
+
 void ToolRegistry::add(Tool t) {
   if (t.name.empty()) return;
+  std::lock_guard<std::mutex> lk(mu_);
   tools_.push_back(std::move(t));
 }
 
-Tool const* ToolRegistry::find(std::string const& name) const {
+bool ToolRegistry::override(std::string const& name, Tool patch) {
+  std::lock_guard<std::mutex> lk(mu_);
+  for (auto& t : tools_) {
+    if (t.name != name) continue;
+    overridden_[name].push_back(t);  // snapshot this layer's starting state
+    if (!patch.description.empty()) t.description = patch.description;
+    if (patch.parameters.type == mini::Value::Object) t.parameters = patch.parameters;
+    if (patch.run) t.run = std::move(patch.run);
+    return true;
+  }
+  return false;
+}
+
+bool ToolRegistry::revert(std::string const& name) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = overridden_.find(name);
+  if (it == overridden_.end() || it->second.empty()) return false;
+  Tool snapshot = std::move(it->second.back());
+  it->second.pop_back();
+  if (it->second.empty()) overridden_.erase(it);
+  for (auto& t : tools_) {
+    if (t.name != name) continue;
+    t = std::move(snapshot);
+    break;
+  }
+  return true;  // snapshot dropped if the tool entry was removed meanwhile
+}
+
+size_t ToolRegistry::remove(std::string const& name) {
+  std::lock_guard<std::mutex> lk(mu_);
+  size_t n = 0;
+  for (size_t i = tools_.size(); i-- > 0;) {
+    if (tools_[i].name == name) {
+      tools_.erase(tools_.begin() + (long)i);
+      n++;
+    }
+  }
+  return n;
+}
+
+Tool const* ToolRegistry::findLocked(std::string const& name) const {
   for (auto const& t : tools_)
     if (t.name == name) return &t;
   return nullptr;
 }
 
+Tool const* ToolRegistry::find(std::string const& name) const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return findLocked(name);
+}
+
 void ToolRegistry::setEnabled(std::string const& name, bool on) {
+  std::lock_guard<std::mutex> lk(mu_);
   for (auto& t : tools_)
     if (t.name == name) t.enabled = on;
 }
 
 std::vector<std::string> ToolRegistry::names() const {
+  std::lock_guard<std::mutex> lk(mu_);
   std::vector<std::string> out;
   for (auto const& t : tools_) out.push_back(t.name);
   return out;
 }
 
 std::vector<std::string> ToolRegistry::enabledNames() const {
+  std::lock_guard<std::mutex> lk(mu_);
   std::vector<std::string> out;
   for (auto const& t : tools_)
     if (t.enabled) out.push_back(t.name);
@@ -164,6 +231,7 @@ std::vector<std::string> ToolRegistry::enabledNames() const {
 }
 
 std::string ToolRegistry::toolsJson(std::vector<std::string> const& subset) const {
+  std::lock_guard<std::mutex> lk(mu_);
   mini::Value arr = mini::Value::makeArray();
   for (auto const& t : tools_) {
     if (!t.enabled) continue;
@@ -186,14 +254,26 @@ std::string ToolRegistry::toolsJson(std::vector<std::string> const& subset) cons
 }
 
 std::string ToolRegistry::run(std::string const& name, std::string const& argsJson) const {
-  Tool const* t = find(name);
-  if (!t || !t->enabled) {
-    mini::Value err = mini::Value::makeObject();
-    err.set("error", mini::Value::makeString("unknown or disabled tool: " + name));
-    return mini::dump(err);
+  // Copy everything the call needs under the lock, then release it before the
+  // guard (which may block for interactive approval) and the tool body run.
+  // A plugin unload/override mid-call therefore cannot invalidate our refs.
+  Tool toolCopy;
+  Guard guardCopy;
+  std::shared_ptr<DiskCache> cacheCopy;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    Tool const* t = findLocked(name);
+    if (!t || !t->enabled) {
+      mini::Value err = mini::Value::makeObject();
+      err.set("error", mini::Value::makeString("unknown or disabled tool: " + name));
+      return mini::dump(err);
+    }
+    toolCopy = *t;
+    guardCopy = guard_;
+    cacheCopy = cache_;
   }
-  if (guard_) {
-    GuardResult g = guard_(name, argsJson);
+  if (guardCopy) {
+    GuardResult g = guardCopy(name, argsJson);
     if (g.verdict == GuardVerdict::Deny) {
       mini::Value err = mini::Value::makeObject();
       err.set("error", mini::Value::makeString(
@@ -202,11 +282,11 @@ std::string ToolRegistry::run(std::string const& name, std::string const& argsJs
     }
   }
   try {
-    if (!t->run) throw std::runtime_error("tool has no implementation: " + name);
+    if (!toolCopy.run) throw std::runtime_error("tool has no implementation: " + name);
     // Tool-result cache (pure tools only): file_read/file_list fold the target
     // file/dir mtime into the key so an edited file misses naturally;
     // web_fetch gets a short 10-minute TTL.
-    if (cache_ && t->pure) {
+    if (cacheCopy && toolCopy.pure) {
       std::string keyData = argsJson;
       if (name == "file_read" || name == "file_list") {
         mini::Value args;
@@ -220,15 +300,15 @@ std::string ToolRegistry::run(std::string const& name, std::string const& argsJs
       }
       std::string key = DiskCache::hashTool(name, keyData);
       std::string hit;
-      if (cache_->get(key, hit)) return hit;
-      std::string result = t->run(argsJson);
+      if (cacheCopy->get(key, hit)) return hit;
+      std::string result = toolCopy.run(argsJson);
       // Only cache successful results (no "error" field in the JSON).
       mini::Value rv;
       bool ok = !mini::tryParse(result, rv) || !rv.has("error");
-      if (ok) cache_->put(key, result, name == "web_fetch" ? 600 : 0);
+      if (ok) cacheCopy->put(key, result, name == "web_fetch" ? 600 : 0);
       return result;
     }
-    return t->run(argsJson);
+    return toolCopy.run(argsJson);
   } catch (std::exception const& ex) {
     mini::Value err = mini::Value::makeObject();
     err.set("error", mini::Value::makeString(std::string("tool exception: ") + ex.what()));
@@ -385,15 +465,9 @@ std::string toolGitCommit(std::string const& argsJson) {
   return r;
 }
 
-struct CapturedCmd {
-  std::string out;
-  int exitCode = -1;
-  bool timedOut = false;
-};
-
 #ifdef _WIN32
 CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
-                               DWORD timeoutMs) {
+                               unsigned timeoutMs) {
   CapturedCmd res;
   HANDLE rPipe = NULL, wPipe = NULL;
   SECURITY_ATTRIBUTES sa;
@@ -491,7 +565,7 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
 }
 #else
 CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
-                               long timeoutMs) {
+                               unsigned timeoutMs) {
   CapturedCmd res;
   int fds[2];
   if (pipe(fds) != 0) return res;

@@ -1,7 +1,9 @@
 #pragma once
 #include "minijson.hpp"
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,14 @@ struct Tool {
 
 class ToolRegistry {
  public:
+  ToolRegistry() = default;
+  ToolRegistry(ToolRegistry const&) = delete;
+  ToolRegistry& operator=(ToolRegistry const&) = delete;
+  // Movable so callers can reset a registry in place (the mutex itself is
+  // never moved — only the guarded state is transferred).
+  ToolRegistry(ToolRegistry&& other);
+  ToolRegistry& operator=(ToolRegistry&& other);
+
   // A pre-execution policy hook. Return Deny to block a call (the message is
   // surfaced to the model as the tool result). Runs on the worker thread and
   // may block for interactive approval. It is enforced for every dispatch
@@ -35,12 +45,33 @@ class ToolRegistry {
   };
   using Guard = std::function<GuardResult(std::string const& tool,
                                            std::string const& argsJson)>;
-  void setGuard(Guard g) { guard_ = std::move(g); }
+  void setGuard(Guard g) {
+    std::lock_guard<std::mutex> lk(mu_);
+    guard_ = std::move(g);
+  }
 
   // Local tool-result cache (nullptr disables; only `pure` tools use it).
-  void setCache(std::shared_ptr<DiskCache> c) { cache_ = std::move(c); }
+  void setCache(std::shared_ptr<DiskCache> c) {
+    std::lock_guard<std::mutex> lk(mu_);
+    cache_ = std::move(c);
+  }
 
   void add(Tool t);
+  // Replace an existing tool's metadata and/or implementation in place (the
+  // plugin override protocol). Description/parameters apply when the patch
+  // carries them, the implementation only when the patch provides a run. The
+  // enabled flag and cache eligibility are untouched. Returns false when no
+  // registered tool has that name (overrides never create tools). The pristine
+  // copy is stashed so revert() can restore it; nested overrides of the same
+  // tool stack (revert pops one layer).
+  bool override(std::string const& name, Tool patch);
+  // Pop one override layer (plugin unload/reload): restores the tool state
+  // exactly as it was before that override applied. Returns false when the
+  // name has no stashed override.
+  bool revert(std::string const& name);
+  // Erase every registered tool with this name (plugin unload). Returns the
+  // number of entries removed.
+  size_t remove(std::string const& name);
   Tool const* find(std::string const& name) const;
   void setEnabled(std::string const& name, bool on);
   std::vector<std::string> names() const;
@@ -53,10 +84,30 @@ class ToolRegistry {
   std::string run(std::string const& name, std::string const& argsJson) const;
 
  private:
+  // All mutable state is guarded: sub-agents and the plugin/MCP layer call
+  // find()/run()/override() concurrently. run() copies out what it needs and
+  // releases the lock before invoking the (possibly slow/blocking) tool body.
+  mutable std::mutex mu_;
   std::vector<Tool> tools_;
   std::shared_ptr<DiskCache> cache_;
   Guard guard_;
+  // Per tool name: the stack of tool snapshots taken by override(), innermost
+  // last; revert() pops one layer. Empty stack means no override is on.
+  std::map<std::string, std::vector<Tool>> overridden_;
+
+  Tool const* findLocked(std::string const& name) const;  // mu_ must be held
 };
+
+// Run `fullCmd` through the system (CreateProcess / fork+exec), capturing the
+// combined stdout+stderr up to `cap` bytes (0 = unlimited) with a hard
+// `timeoutMs` deadline. Exposed for tests and /plugin's git source.
+struct CapturedCmd {
+  std::string out;
+  int exitCode = -1;
+  bool timedOut = false;
+};
+CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
+                               unsigned timeoutMs);
 
 // Register the built-in text-first tool set (shell/file/web).
 void registerBuiltinTools(ToolRegistry& reg);
