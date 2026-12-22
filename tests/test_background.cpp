@@ -2,6 +2,7 @@
 // unknown ids, list, and no-notify-on-manual-kill semantics.
 #include "agent/background.hpp"
 #include "minijson.hpp"
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -122,7 +123,36 @@ static void test_no_notify_on_manual_kill() {
   agent::backgroundRunner().setNotifier(nullptr);
 }
 
+// Regression: start() must prune finished tasks without joining reader threads
+// while holding the runner's mutex (the completion callback re-locks it). A
+// burst of short tasks from several threads used to deadlock here.
+static void test_concurrent_start_no_deadlock() {
+  agent::backgroundRunner().shutdown();
+  std::atomic<int> done{0};
+  agent::backgroundRunner().setNotifier(
+      [&](std::string const&, int, bool, std::string const&) { done++; });
+  std::vector<std::thread> starters;
+  for (int t = 0; t < 4; t++) {
+    starters.emplace_back([&]() {
+      for (int i = 0; i < 8; i++) {
+        std::string r = agent::backgroundRunner().start("echo tick", 0);
+        CHECK(!getStr(r, "id").empty());
+      }
+    });
+  }
+  for (auto& th : starters) th.join();
+  // Poll until all notifiers fired (or a generous deadline); a deadlock shows
+  // up as this loop never reaching the cap, guarded by the test runner timeout.
+  for (int i = 0; i < 400 && done.load() < 32; i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  CHECK(done.load() == 32);
+  agent::backgroundRunner().setNotifier(nullptr);
+  agent::backgroundRunner().shutdown();
+}
+
 int main() {
+  std::fprintf(stderr, "step0: concurrent start (deadlock regression)\n");
+  test_concurrent_start_no_deadlock();
   std::fprintf(stderr, "step1: quick finish\n");
   test_quick_finish();
   std::fprintf(stderr, "step2: kill\n");

@@ -30,6 +30,7 @@ namespace {
 constexpr size_t kMaxBuffered = 256 * 1024;  // per-task retained output
 constexpr size_t kMaxStatusOutput = 6000;    // chars handed out per poll
 constexpr size_t kMaxNotifyTail = 2000;      // chars in completion notices
+constexpr size_t kMaxTasks = 64;              // hard cap on live+finished tasks
 
 struct Task {
   std::string id;
@@ -327,16 +328,27 @@ std::string BackgroundRunner::start(std::string const& command, long timeoutMs) 
   std::shared_ptr<Task> t = std::make_shared<Task>();
   t->command = command;
   t->timeoutMs = timeoutMs;
+  std::vector<std::shared_ptr<Task>> toJoin;  // join OUTSIDE impl_->mu
   {
     std::lock_guard lk(impl_->mu);
     for (auto it = impl_->tasks.begin(); it != impl_->tasks.end();) {
       if (!(*it)->running) {  // prune finished tasks
-        if ((*it)->reader.joinable()) (*it)->reader.join();
+        toJoin.push_back(*it);
         it = impl_->tasks.erase(it);
       } else {
         ++it;
       }
     }
+  }
+  // A reader's completion callback (onFinished) re-locks impl_->mu. Joining
+  // while holding that mutex deadlocks; join after releasing it instead.
+  for (auto& done : toJoin)
+    if (done->reader.joinable()) done->reader.join();
+  {
+    std::lock_guard lk(impl_->mu);
+    if (impl_->tasks.size() >= kMaxTasks)
+      return "{\"error\":\"background task limit reached ("
+             + std::to_string(kMaxTasks) + ")\"}";
     t->id = "b" + std::to_string(impl_->nextId++);
     impl_->tasks.push_back(t);
   }
