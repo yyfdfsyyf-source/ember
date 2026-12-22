@@ -11,13 +11,20 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+// WIN32_LEAN_AND_MEAN drops OLE, which is where COM's `interface` macro
+// comes from; UIA's generated headers need it (MSVC's SDK raises a wall of
+// "missing type specifier" errors otherwise).
+#include <objbase.h>
 #include <uiautomation.h>
 // MinGW's uiautomationcore import lib does not export the class GUIDs, so
-// define them explicitly (values from uiautomationclient.h).
+// define them explicitly (values from uiautomationclient.h). MSVC pulls the
+// same GUIDs from the Windows SDK headers, where redefining them clashes.
+#if defined(__MINGW32__)
 extern "C" const GUID CLSID_CUIAutomation = {0xff48dba4, 0x60ef, 0x4201,
                                              {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
 extern "C" const GUID CLSID_CUIAutomation8 = {0xe22ad333, 0xb25f, 0x460c,
                                               {0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}};
+#endif
 #endif
 
 #include <algorithm>

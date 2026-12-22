@@ -447,7 +447,8 @@ std::string BrowserSession::ensureStarted() {
                         .method = "GET",
                         .body = std::string(),
                         .headers = {},
-                        .timeoutSec = 5},
+                        .timeoutSec = 5,
+                        .cancel = nullptr},
                        [&](char const* p, size_t n) { body.append(p, n); });
   std::string wsUrl;
   if (st == 200) {

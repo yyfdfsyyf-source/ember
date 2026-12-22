@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 static int failures = 0;
@@ -45,6 +46,7 @@ static void test_roundtrip() {
   cfg.workspaceGuard = false;
   cfg.thinking = "high";
   cfg.thinkingStyle = "enable_thinking";
+  cfg.plugins = {"git:https://example.com/acme.git", "C:/plg"};
   agent::ProviderConfig p1, p2;
   p1.name = "svc"; p1.baseUrl = "https://svc.example/v1"; p1.apiKey = "k1";
   p1.thinkingStyle = "thinking";
@@ -90,6 +92,8 @@ static void test_roundtrip() {
   CHECK(out.thinkingStyle == "enable_thinking");
   CHECK(out.providers[0].thinkingStyle == "thinking");
   CHECK(out.providers[1].thinkingStyle == "chat_template_kwargs");
+  CHECK(out.plugins.size() == 2 && out.plugins[0] == "git:https://example.com/acme.git" &&
+        out.plugins[1] == "C:/plg");
 
   // missing file: defaults preserved, no crash
   agent::AppConfig def;
@@ -163,8 +167,35 @@ static void test_fields() {
   CHECK(readTool != nullptr && readTool->enabled == true);
 }
 
+static void test_preserve_unknown_keys() {
+  std::string path = tempFile("settings_unknown.json");
+  {
+    std::ofstream w(path, std::ios::binary);
+    w << "{\"base_url\":\"https://old.example/v1\",\"model\":\"old-model\","
+         "\"future_key\":{\"nested\":[1,2,3]},\"hand_note\":\"keep me\"}";
+  }
+  agent::AppConfig cfg;
+  cfg.baseUrl = "https://new.example/v1";
+  cfg.model = "new-model";
+  CHECK(agent::saveSettingsFile(path, cfg));
+  std::ifstream in(path, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  CHECK(text.find("\"future_key\"") != std::string::npos);
+  CHECK(text.find("\"nested\"") != std::string::npos);
+  CHECK(text.find("\"hand_note\"") != std::string::npos);
+  CHECK(text.find("keep me") != std::string::npos);
+  CHECK(text.find("\"schema_version\"") != std::string::npos);
+  CHECK(text.find("new-model") != std::string::npos);
+  agent::AppConfig out;
+  CHECK(agent::loadSettingsFile(path, out));
+  CHECK(out.model == "new-model");
+  in.close();
+  std::filesystem::remove(path);
+}
 int main() {
   test_roundtrip();
+  test_preserve_unknown_keys();
   test_fields();
   if (failures == 0) {
     std::printf("test_settings: all %d checks passed\n", checks);

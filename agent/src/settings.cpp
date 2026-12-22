@@ -3,6 +3,7 @@
 #include "agent/settings.hpp"
 #include "minijson.hpp"
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -20,10 +21,30 @@ mini::Value readFile(std::string const& path) {
 }
 
 bool writeFile(std::string const& path, std::string const& text) {
-  std::ofstream out(path, std::ios::binary);
+  std::string tmp = path + ".tmp";
+  std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
   if (!out) return false;
   out << text;
-  return out.good();
+  if (!out.good()) {
+    out.close();
+    std::filesystem::remove(tmp);
+    return false;
+  }
+  out.close();
+  std::error_code ec;
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) {
+    // Windows rename does not always replace an existing file.
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    std::filesystem::rename(tmp, path, ec);
+  }
+  if (ec) {
+    std::error_code ignored;
+    std::filesystem::remove(tmp, ignored);
+    return false;
+  }
+  return true;
 }
 
 // A thinking_style value is stored verbatim only when it names a known wire
@@ -209,6 +230,11 @@ bool loadSettingsFile(std::string const& path, AppConfig& cfg) {
   }
   if ((v = root.get("active_workspace")) && v->type == mini::Value::Int)
     cfg.activeWorkspace = (int)v->i;
+  if ((v = root.get("plugins")) && v->type == mini::Value::Array) {
+    cfg.plugins.clear();
+    for (auto const& item : v->arr)
+      if (item.type == mini::Value::String && !item.s.empty()) cfg.plugins.push_back(item.s);
+  }
   if ((v = root.get("workspace_guard")) && (v->type == mini::Value::Bool || v->type == mini::Value::Int))
     cfg.workspaceGuard = v->asBool(cfg.workspaceGuard);
   cfg.defaultBaseUrl = cfg.baseUrl;
@@ -217,7 +243,12 @@ bool loadSettingsFile(std::string const& path, AppConfig& cfg) {
 }
 
 bool saveSettingsFile(std::string const& path, AppConfig const& cfg) {
+  // Keys this build does not know about (a newer Ember, a plugin, a
+  // hand-written note) must survive a save from an older binary: read the
+  // old file first and merge its leftovers back after the known keys.
+  mini::Value old = readFile(path);
   mini::Value root = mini::Value::makeObject();
+  root.set("schema_version", mini::Value::makeInt(2));
   // The top-level connection in the file is the *default* connection: when a
   // grouped model switched the active baseUrl/apiKey, persist the pristine
   // values instead of the transient ones.
@@ -327,6 +358,23 @@ bool saveSettingsFile(std::string const& path, AppConfig const& cfg) {
     root.set("active_workspace", mini::Value::makeInt((int64_t)cfg.activeWorkspace));
     root.set("workspace_guard", mini::Value::makeBool(cfg.workspaceGuard));
   }
+  if (!cfg.plugins.empty()) {
+    mini::Value pa = mini::Value::makeArray();
+    for (auto const& s : cfg.plugins) pa.arr.push_back(mini::Value::makeString(s));
+    root.set("plugins", std::move(pa));
+  }
+  static char const* kOptional =
+      "api_key_env api_key models providers groups thinking_style theme_colors "
+      "rules_path session_dir mcp_servers workspaces active_workspace workspace_guard "
+      "plugins";
+  std::string optional = std::string(" ") + kOptional + " ";
+  if (old.type == mini::Value::Object) {
+    for (auto const& kv : old.obj) {
+      if (root.has(kv.first.c_str())) continue;
+      if (optional.find(" " + kv.first + " ") != std::string::npos) continue;
+      root.set(kv.first, kv.second);
+    }
+  }
   return writeFile(path, prettyJson(mini::dump(root)) + "\n");
 }
 
@@ -381,6 +429,20 @@ std::vector<tui::Field> buildSettingsFields(AppConfig const& cfg,
     f.value = joined;
   }
   f.hint = "dir roots, ';'-separated; empty = no boundary";
+  fields.push_back(f);
+
+  f = tui::Field{};
+  f.label = "plugins";
+  f.tag = "plugins";
+  {
+    std::string joined;
+    for (auto const& s : cfg.plugins) {
+      if (!joined.empty()) joined += "; ";
+      joined += s;
+    }
+    f.value = joined;
+  }
+  f.hint = "dir or git:URL, ';'-separated; /plugin manages this";
   fields.push_back(f);
 
   f = tui::Field{};
@@ -539,6 +601,21 @@ void applySettingsFields(AppConfig& cfg, std::vector<tui::Field> const& fields,
       }
       cfg.workspaces = std::move(list);
       if (cfg.activeWorkspace >= (int)cfg.workspaces.size()) cfg.activeWorkspace = 0;
+    } else if (f.tag == "plugins") {
+      std::vector<std::string> list;
+      size_t start = 0;
+      while (start <= f.value.size()) {
+        size_t sep = f.value.find(';', start);
+        std::string item = sep == std::string::npos
+                               ? f.value.substr(start)
+                               : f.value.substr(start, sep - start);
+        size_t b = item.find_first_not_of(" \t");
+        size_t e = item.find_last_not_of(" \t");
+        if (b != std::string::npos) list.push_back(item.substr(b, e - b + 1));
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+      }
+      cfg.plugins = std::move(list);
     } else if (f.tag == "workspace_guard") {
       cfg.workspaceGuard = (f.value == "1");
     } else if (f.tag == "system_prompt") {

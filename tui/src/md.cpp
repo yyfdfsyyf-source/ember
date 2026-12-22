@@ -502,7 +502,7 @@ static MathSym const kMathSym[] = {
     {"neq", "≠"},        {"approx", "≈"},      {"sim", "~"},        {"simeq", "≃"},
     {"equiv", "≡"},      {"propto", "∝"},      {"infty", "∞"},      {"sum", "∑"},
     {"int", "∫"},        {"prod", "∏"},        {"oint", "∮"},       {"nabla", "∇"},
-    {"nabla", "∇"},      {"partial", "∂"},     {"forall", "∀"},     {"exists", "∃"},
+    {"partial", "∂"},    {"forall", "∀"},      {"exists", "∃"},
     {"in", "∈"},         {"notin", "∉"},       {"subset", "⊂"},     {"supset", "⊃"},
     {"subseteq", "⊆"},   {"supseteq", "⊇"},    {"cup", "∪"},        {"cap", "∩"},
     {"land", "∧"},       {"lor", "∨"},         {"lnot", "¬"},       {"to", "→"},
@@ -542,7 +542,7 @@ char const* mathBlackboard(char32_t c) {
     case 'C': return "\xE2\x84\x82";  // ℂ
     case 'P': return "\xE2\x84\x99";  // ℙ
     case 'H': return "\xE2\x84\x8D";  // ℍ
-    default: return c >= 'A' && c <= 'Z' ? nullptr : nullptr;
+    default: return nullptr;  // lowercase has no blackboard-bold glyph
   }
 }
 
