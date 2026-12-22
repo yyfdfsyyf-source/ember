@@ -4,7 +4,10 @@
 #include "agent/thinking.hpp"
 #include "agent/usage.hpp"
 #include "agent/http.hpp"
+#include "agent/retry.hpp"
+#include "agent/sse.hpp"
 #include "minijson.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -21,8 +24,10 @@ namespace agent {
 //    failure are auto-retried a couple of times; deterministic errors (bad
 //    args, missing files, compile failures) are passed straight through.
 
-constexpr int kMaxChatRetries = 5;
-constexpr int kMaxToolRetries = 2;
+// Backoff schedules: chat failures retry 5x (600ms..3000ms), transient tool
+// errors twice (700ms, 1400ms). See agent/retry.hpp for the shared policy.
+constexpr RetryPolicy kChatRetry{5, 600, 3000};
+constexpr RetryPolicy kToolRetry{2, 700, 2000};
 
 bool isTransientChatError(int rc) {
   return rc == -1 || rc == 408 || rc == 429 || rc == 500 || rc == 502 || rc == 503 || rc == 504;
@@ -276,36 +281,6 @@ struct AccTool {
   std::string args;
 };
 
-// Streaming SSE line parser.
-struct Sse {
-  std::string lineBuf;
-  std::string data;
-  std::function<void(std::string const&)> onEvent;
-
-  void feed(char const* p, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-      char c = p[i];
-      if (c == '\n') {
-        handleLine();
-        lineBuf.clear();
-      } else if (c != '\r') {
-        lineBuf += c;
-      }
-    }
-  }
-  void handleLine() {
-    if (lineBuf.empty()) {
-      if (!data.empty() && onEvent) onEvent(data);
-      data.clear();
-      return;
-    }
-    if (lineBuf.compare(0, 6, "data: ") == 0) {
-      if (!data.empty()) data += '\n';
-      data += lineBuf.substr(6);
-    }
-  }
-};
-
 void emitError(std::function<void(StreamEvent const&)> onEvent, std::string msg) {
   StreamEvent ev;
   ev.kind = StreamKind::Error;
@@ -427,6 +402,19 @@ int Client::chat(std::vector<Message>& messages, ChatOptions const& opts,
   req.body = std::move(body);
   req.headers.emplace_back("Content-Type", "application/json");
   if (!apiKey_.empty()) req.headers.emplace_back("Authorization", "Bearer " + apiKey_);
+  req.cancel = opts.cancel;
+  req.idleTimeoutSec = opts.idleTimeoutSec;
+  req.totalTimeoutSec = opts.totalTimeoutSec;
+
+  // Body prefix kept for diagnostics. Non-2xx responses are usually a small
+  // JSON error object; surfacing it turns "turn ended with code 401" into an
+  // actionable message.
+  std::string errorBody;
+  auto captureBody = [&](char const* p, size_t n) {
+    if (errorBody.size() >= 8192) return;
+    size_t take = std::min(n, (size_t)8192 - errorBody.size());
+    errorBody.append(p, take);
+  };
 
   std::vector<AccTool> acc;
   std::string content;
@@ -455,9 +443,11 @@ int Client::chat(std::vector<Message>& messages, ChatOptions const& opts,
     }
   };
 
+  HttpResponse hr;
   if (opts.stream) {
-    Sse sse;
-    sse.onEvent = [&](std::string const& data) {
+    SseParser sse;
+    sse.onEvent = [&](SseEvent const& ev) {
+      std::string const& data = ev.data;
       if (data == "[DONE]") return;
       mini::Value v;
       if (!mini::tryParse(data, v)) return;
@@ -518,14 +508,26 @@ int Client::chat(std::vector<Message>& messages, ChatOptions const& opts,
         }
       }
     };
-    status = httpRequest(req, [&](char const* p, size_t n) { sse.feed(p, n); });
-    sse.feed("\n", 1);  // flush a trailing, possibly unterminated data line
+    hr = httpPerform(req, [&](char const* p, size_t n) {
+      captureBody(p, n);
+      sse.feed(p, n);
+      return true;
+    });
+    sse.finish();
+    if (sse.failed()) emitError(onEvent, "SSE parse error: " + sse.error());
+    status = hr.status;
   } else {
     // non-streaming
     std::string chunkBuffer;
-    status = httpRequest(req, [&](char const* p, size_t n) { chunkBuffer.append(p, n); });
+    hr = httpPerform(req, [&](char const* p, size_t n) {
+      captureBody(p, n);
+      chunkBuffer.append(p, n);
+      return true;
+    });
+    status = hr.status;
     mini::Value v;
-    if (mini::tryParse(chunkBuffer, v)) {
+    bool ok2xx = status >= 200 && status < 300;
+    if (ok2xx && mini::tryParse(chunkBuffer, v)) {
       if (v.has("error")) {
         gotError = true;
         emitError(onEvent, mini::dump(*v.get("error")));
@@ -560,19 +562,50 @@ int Client::chat(std::vector<Message>& messages, ChatOptions const& opts,
           }
         }
       }
-    } else {
+    } else if (ok2xx) {
       gotError = true;
       std::string snippet = chunkBuffer.size() > 200 ? chunkBuffer.substr(0, 200) : chunkBuffer;
       emitError(onEvent, "invalid JSON response: " + snippet);
     }
   }
 
-  if (status < 0) {
-    emitError(onEvent, "network error: " + url + "  " + httpLastErrorDetail());
+  if (hr.error == NetError::Cancelled) {
+    // User cancellation: no assistant message, no cache write, no Done event.
+    return -3;
+  }
+  if (hr.error == NetError::Truncated || hr.truncated) {
+    emitError(onEvent, "stream truncated after " + std::to_string(hr.bytes) +
+                           " bytes: " + hr.errorDetail);
     recordChat(std::chrono::duration_cast<std::chrono::milliseconds>(
                    std::chrono::steady_clock::now() - t0).count(),
                firstTokMs < 0 ? 0 : firstTokMs, 0, 0, 0);
     return -1;
+  }
+  if (status < 0) {
+    emitError(onEvent, "network error: " + url + "  " +
+                           (hr.errorDetail.empty() ? httpLastErrorDetail() : hr.errorDetail));
+    recordChat(std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - t0).count(),
+               firstTokMs < 0 ? 0 : firstTokMs, 0, 0, 0);
+    return -1;
+  }
+  if (status >= 400) {
+    std::string body = errorBody;
+    size_t b = body.find_first_not_of(" \t\r\n");
+    size_t e = body.find_last_not_of(" \t\r\n");
+    if (b == std::string::npos) {
+      body.clear();
+    } else {
+      body = body.substr(b, e - b + 1);
+    }
+    if (body.size() > 2000) body = body.substr(0, 2000) + "...";
+    std::string msg = "HTTP " + std::to_string(status);
+    if (!body.empty()) msg += ": " + body;
+    emitError(onEvent, msg);
+    recordChat(std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - t0).count(),
+               firstTokMs < 0 ? 0 : firstTokMs, 0, 0, 0);
+    return status;
   }
 
   // Emit each tool call once, with its fully accumulated arguments (SSE delivers
@@ -586,10 +619,11 @@ int Client::chat(std::vector<Message>& messages, ChatOptions const& opts,
     if (onEvent) onEvent(ev);
   }
 
-  if (gotError) return status == 200 ? 0 : status;
+  if (gotError) return status >= 400 ? status : -1;
 
   // Store only successful, complete replies; errors never enter the cache.
-  if (respCache_ && !cacheKey.empty() && status == 200 && finishReason != "cancelled" &&
+  if (respCache_ && !cacheKey.empty() && status == 200 && hr.error == NetError::None && !hr.truncated &&
+      finishReason != "cancelled" &&
       (!content.empty() || !acc.empty())) {
     respCache_->put(cacheKey, serializeReply(content, reasoning, finishReason, acc));
   }
@@ -648,11 +682,11 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       // Transient API/network failure: back off and retry a few times before
       // giving up on the whole turn.
       int attempts = 0;
-      while (rc != 0 && isTransientChatError(rc) && attempts < kMaxChatRetries) {
+      while (rc != 0 && isTransientChatError(rc) && attempts < kChatRetry.maxAttempts) {
         attempts++;
-        std::this_thread::sleep_for(std::chrono::milliseconds(600 * attempts));
+        std::this_thread::sleep_for(std::chrono::milliseconds(kChatRetry.delayMs(attempts)));
         note("网络/服务瞬时故障(rc " + std::to_string(rc) + "),重试 (" +
-             std::to_string(attempts) + "/" + std::to_string(kMaxChatRetries) + ")");
+             std::to_string(attempts) + "/" + std::to_string(kChatRetry.maxAttempts) + ")");
         rc = client.chat(messages, opts, onEvent, &bodyCache);
       }
     }
@@ -688,14 +722,14 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       } else if (executor) {
         for (int attempt = 0;; attempt++) {
           result = executor(tc.name, tc.arguments);
-          if (attempt >= kMaxToolRetries || !isTransientToolError(result)) break;
-          std::this_thread::sleep_for(std::chrono::milliseconds(700 * (attempt + 1)));
+          if (attempt >= kToolRetry.maxAttempts || !isTransientToolError(result)) break;
+          std::this_thread::sleep_for(std::chrono::milliseconds(kToolRetry.delayMs(attempt + 1)));
           if (onEvent) {
             StreamEvent ev;
             ev.kind = StreamKind::ToolResult;
             ev.toolName = "context";
             ev.toolResult = "transient tool error, retrying " + tc.name + " (" +
-                            std::to_string(attempt + 1) + "/" + std::to_string(kMaxToolRetries) + ")";
+                            std::to_string(attempt + 1) + "/" + std::to_string(kToolRetry.maxAttempts) + ")";
             onEvent(ev);
           }
         }

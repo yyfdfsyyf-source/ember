@@ -51,6 +51,7 @@ class Client {
   // successful miss the reply is stored (errors are never cached).
   void setCache(std::shared_ptr<DiskCache> c) { respCache_ = std::move(c); }
   DiskCache* cache() const { return respCache_.get(); }
+  std::string const& apiKey() const { return apiKey_; }  // /net doctor
 
  private:
   std::string buildRequestBody(std::vector<Message> const& messages, ChatOptions const& opts) const;
