@@ -15,9 +15,10 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-set(TUI_WARNINGS -Wall -Wextra)
-if(NOT MSVC)
-  list(APPEND TUI_WARNINGS -Wpedantic)
+if(MSVC)
+  set(TUI_WARNINGS /W3 /utf-8)
+else()
+  set(TUI_WARNINGS -Wall -Wextra -Wpedantic)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -42,10 +43,12 @@ target_compile_options(tui PRIVATE ${TUI_WARNINGS})
 add_library(agent_core STATIC
   agent/src/api.cpp
   agent/src/http.cpp
+  agent/src/sse.cpp
   agent/src/tools.cpp
   agent/src/background.cpp
   agent/src/context.cpp
   agent/src/plugins.cpp
+  agent/src/rpc.cpp
   agent/src/patch.cpp
   agent/src/search.cpp
   agent/src/rag.cpp
@@ -71,6 +74,7 @@ endif()
 add_executable(agent
   agent/src/main.cpp
   agent/src/app.cpp
+  agent/src/app_serve.cpp
 )
 target_compile_definitions(agent PRIVATE EMBER_VERSION=${EMBER_VERSION})
 target_include_directories(agent PRIVATE agent/include)
@@ -127,7 +131,7 @@ foreach(src ${TEST_SOURCES})
      OR name STREQUAL "test_background" OR name STREQUAL "test_usage"
      OR name STREQUAL "test_plugins" OR name STREQUAL "test_mcp"
      OR name STREQUAL "test_patch" OR name STREQUAL "test_search"
-     OR name STREQUAL "test_session" OR name STREQUAL "test_rag"
+     OR name STREQUAL "test_session" OR name STREQUAL "test_rag" OR name STREQUAL "test_http" OR name STREQUAL "test_sse"
      OR name STREQUAL "test_browser" OR name STREQUAL "test_alltools"
      OR name STREQUAL "test_desktop" OR name STREQUAL "test_inputflow")
     target_link_libraries(${name} PRIVATE agent_core)
@@ -137,7 +141,7 @@ foreach(src ${TEST_SOURCES})
   if(name STREQUAL "test_inputflow")
     # It pokes at App's privates, so the app unit has to be linked in (it lives
     # in the agent executable, not in agent_core). Same special case as build.ps1.
-    target_sources(${name} PRIVATE agent/src/app.cpp)
+    target_sources(${name} PRIVATE agent/src/app.cpp agent/src/app_serve.cpp)
     target_compile_definitions(${name} PRIVATE EMBER_VERSION=${EMBER_VERSION})
   endif()
   target_compile_options(${name} PRIVATE ${TUI_WARNINGS})

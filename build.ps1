@@ -65,11 +65,14 @@ $agent_srcs = @(
   "agent/src/context.cpp",
   "agent/src/session.cpp",
   "agent/src/plugins.cpp",
+  "agent/src/rpc.cpp",
   "agent/src/app.cpp",
+  "agent/src/app_serve.cpp",
   "agent/src/settings.cpp",
   "agent/src/trajectory.cpp",
   "agent/src/usage.cpp",
-  "agent/src/cache.cpp"
+  "agent/src/cache.cpp",
+  "agent/src/sse.cpp"
 )
 
 $isWin = $IsWindows -or $env:OS -match "Windows"
@@ -168,21 +171,23 @@ foreach ($t in $testSrcs) {
   if (-not $isWin -and $name -in @("test_browser", "test_desktop", "test_alltools")) {
     continue  # these drive Chrome over CDP / UI Automation, neither is built here
   }
-  $libSrcs = @("tui/src/screen.cpp", "tui/src/renderer.cpp", "tui/src/input.cpp", "tui/src/widgets.cpp", "tui/src/md.cpp", "tui/src/form.cpp", "tui/src/drawing.cpp")
+  # platform.cpp is not optional: renderer.cpp calls platform::writeAll/flush, so
+  # every test that links the renderer needs it too.
+  $libSrcs = @("tui/src/platform.cpp", "tui/src/screen.cpp", "tui/src/renderer.cpp", "tui/src/input.cpp", "tui/src/widgets.cpp", "tui/src/md.cpp", "tui/src/form.cpp", "tui/src/drawing.cpp")
   if ($name -in @("test_inputflow")) {
-    $libSrcs += @("tui/src/platform.cpp", "agent/src/app.cpp")
+    $libSrcs += @("agent/src/app.cpp", "agent/src/app_serve.cpp")
   }
   $extraLibs = @()
   if ($name -in @("test_desktop")) {
     $libSrcs += @("agent/src/uia.cpp")
     $extraLibs = @("-lole32", "-loleaut32", "-luiautomationcore")
   }
-  if ($name -in @("test_client", "test_tools", "test_context", "test_patch", "test_browser", "test_alltools", "test_search", "test_session", "test_rag", "test_plugins", "test_mcp", "test_settings", "test_trajectory", "test_background", "test_usage", "test_inputflow")) {
+  if ($name -in @("test_client", "test_tools", "test_context", "test_patch", "test_browser", "test_alltools", "test_search", "test_session", "test_rag", "test_plugins", "test_mcp", "test_settings", "test_trajectory", "test_background", "test_usage", "test_inputflow", "test_http", "test_sse")) {
     $libSrcs += @("agent/src/api.cpp", "agent/src/http.cpp", "agent/src/tools.cpp", "agent/src/background.cpp",
                   "agent/src/context.cpp", "agent/src/patch.cpp", "agent/src/search.cpp",
                   "agent/src/rag.cpp", "agent/src/session.cpp",
-                  "agent/src/plugins.cpp", "agent/src/settings.cpp", "agent/src/trajectory.cpp",
-                  "agent/src/usage.cpp", "agent/src/cache.cpp")
+                  "agent/src/plugins.cpp", "agent/src/rpc.cpp", "agent/src/settings.cpp", "agent/src/trajectory.cpp",
+                  "agent/src/usage.cpp", "agent/src/cache.cpp", "agent/src/sse.cpp")
     if ($isWin) { $libSrcs += @("agent/src/browser.cpp", "agent/src/uia.cpp") }
     $extraLibs = $linkLibs
     if ($isWin) { $extraLibs += "-lws2_32" }

@@ -45,9 +45,10 @@ mkdir -p "$OBJ" "$OUT"
 COMMON=(tui/src/platform.cpp tui/src/screen.cpp tui/src/renderer.cpp tui/src/input.cpp
         tui/src/widgets.cpp tui/src/md.cpp tui/src/form.cpp tui/src/drawing.cpp
         agent/src/api.cpp agent/src/http.cpp agent/src/tools.cpp agent/src/background.cpp
-        agent/src/context.cpp agent/src/plugins.cpp agent/src/patch.cpp agent/src/search.cpp
+        agent/src/context.cpp agent/src/plugins.cpp agent/src/rpc.cpp agent/src/patch.cpp
+        agent/src/search.cpp
         agent/src/rag.cpp agent/src/session.cpp agent/src/settings.cpp agent/src/trajectory.cpp
-        agent/src/usage.cpp agent/src/cache.cpp)
+        agent/src/usage.cpp agent/src/cache.cpp agent/src/sse.cpp)
 
 INC=(-Iagent/include -Itui/include -Ithird_party -I"$SYSROOT/usr/include")
 DEFS=(-DEMBER_VERSION="$VER")
@@ -82,7 +83,7 @@ build() { # $@ = sources to compile, then link into $OUT/$1name
 }
 
 echo "== ember $VER =="
-build ember "${COMMON[@]}" agent/src/main.cpp agent/src/app.cpp
+build ember "${COMMON[@]}" agent/src/main.cpp agent/src/app.cpp agent/src/app_serve.cpp
 
 # Optional release staging, so the artifact is named after VERSION instead of a
 # date and both platforms share one version line. The package carries the runtime
@@ -117,7 +118,7 @@ if [ "${BUILD_TESTS:-0}" = 1 ]; then
     case "$n" in test_browser|test_desktop|test_alltools) continue;; esac
     echo "== $n =="
     extra=()
-    if [ "$n" = test_inputflow ]; then extra=(agent/src/app.cpp); fi
+    if [ "$n" = test_inputflow ]; then extra=(agent/src/app.cpp agent/src/app_serve.cpp); fi
     build "$n" "${COMMON[@]}" ${extra[@]+"${extra[@]}"} "$t"
   done
 fi

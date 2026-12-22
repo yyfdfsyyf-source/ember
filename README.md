@@ -7,10 +7,11 @@ drive a headless Chrome/Edge binary over CDP.
 
 ## Current Version
 
-0.10.0. `VERSION` is the single source of truth: every build path (CMake,
+0.11.0. `VERSION` is the single source of truth: every build path (CMake,
 `build.ps1`, `build-linux.sh`) injects it into the binary, `agent --version`
-prints it, and the TUI shows `v<version> <cols>x<rows>` in the frame foot.
-Windows, macOS, and Linux are all supported.
+prints it, and the TUI shows `v<version> <cols>x<rows>` in the footer under the prompt.
+Windows and Linux are supported today. The POSIX code path is macOS-portable,
+but macOS has no build script or CI job yet, so it is not claimed as supported.
 
 ## Quick Start
 
@@ -119,6 +120,29 @@ level you pick verbatim, so use `/think max` for its strongest setting.
 `mcp_servers` is a list of stdio JSON-RPC 2.0 servers. Each entry exposes tools
 under a `<name>_` prefix. Type `/mcp` inside Ember to inspect the current
 connections.
+
+### Networking
+
+Every HTTP call goes through one transport layer with explicit budgets: a
+connect timeout (10s by default), an idle timeout (60s without a byte), and a
+total deadline (600s). Redirects are followed manually (at most 5; 301/302/303
+switch to GET, 307/308 keep the method), `gzip`/`deflate` bodies are
+decompressed, and a short `Content-Length` read is reported as a truncated
+stream instead of a successful partial answer.
+
+A turn can be cancelled for real: `Esc` (or a second `Ctrl+C`) while a turn is
+running aborts the socket instead of only hiding the stream, and `--serve`
+clients send `{"type":"cancel"}`. HTTP 4xx/5xx responses now surface up to
+2 KB of the server's error body instead of just the status code.
+
+`/net doctor` runs a one-shot health check against the active endpoint
+(`base_url` + `/models`) and prints the resolved URL, key source, proxy
+variables, latency, and the failing transport layer (DNS, connect, TLS, proxy,
+timeout, protocol) when it does not answer.
+
+`settings.json` is written atomically (temp file + rename) and stamped with
+`"schema_version": 2`; keys written by a newer build are preserved across
+saves instead of being dropped.
 
 ## Features
 

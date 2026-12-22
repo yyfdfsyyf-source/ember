@@ -5,62 +5,27 @@ Ember 是一个运行在终端里的命令行 AI 智能体:TUI 界面、OpenAI
 兼容 / Ollama 后端、集成了 shell、文件、代码搜索、网页、浏览器、
 后台任务、用量与成本统计等功能。本包为内测版,单文件便携,无需安装。
 
-@VERSION@ 更新(相对 0.9.1)
+@VERSION@ 更新(相对 0.10.1)
 ------------------------------------------------------------
-- 新增:版本号单一来源。仓库根的 VERSION 是唯一真源,构建时写入二进制:
-  agent.exe --version(或 -v)打印版本;欢迎卡片、输入框脚注与状态栏
-  显示 "v<版本> <列>x<行>"。Windows 与 Linux 产物统一按版本命名
-  (Ember-<版本>-win64.zip / ember-<版本>-linux-x86_64)。
-- 新增:MCP 客户端。settings.json 的 mcp_servers 接入 stdio MCP 服务器,
-  工具以 "<服务器名>_" 前缀注册;/mcp 查看连接状态与工具数。
-- 新增:多服务商与模型分组。providers 定义端点,groups 把模型绑定到
-  服务商;/model 分组列出,/model <名称|编号> 会连同 base_url/key 一起切换。
-- 新增:思考强度。/think auto|none|minimal|low|medium|high|max;
-  各端点的线上写法差异由 provider 的 thinking_style 适配(effort / thinking /
-  enable_thinking / chat_template_kwargs)。
-- 新增:工作区。/ws list|use N|add PATH|rm N|on|off;开启 workspace_guard
-  后,工具越界访问文件会先请求批准。
-- 新增:运行模式。/mode standard|minimal|ptc|creator;ptc 模式可用 run_code
-  一次提交多步工具调用,creator 模式做运行时自检。
-- 新增工具:rag_index / rag_search 本地检索、todowrite 计划清单、
-  remember / recall 跨会话记忆、verify 构建+测试闭环、
-  git_status / git_diff / git_log / git_commit、
-  subagent / subagent_parallel、file_list、ask_user。
-- 新增:--serve 无界面 NDJSON 协议(桌面端与脚本用)。stdin/stdout 各一行一个
-  JSON。命令:prompt / answer / command / set / state / models / sessions /
-  session / history / new_session / workspaces / commands / usage / compact /
-  clear / shutdown。事件:ready / state / sessions / model_list / workspaces /
-  commands / history / notice / delta / reasoning / tool_call / tool_result /
-  ask / models / background / error / turn_end / usage / clear。斜杠命令与终端
-  共用同一套实现(不复制第二份逻辑),回执统一走 notice。
-- 新增:桌面端 desktop/(Tauri 2 + React 19 + TypeScript)。以 sidecar 方式拉起
-  agent --serve,模型 / 思考档 / 会话 / 工作区 / 命令面板一律读后端真实上报;
-  几何设计系统见 FRONTEND_DESIGN.md。CLI 与桌面端是两条独立产物线。
-
-0.9.1 更新(相对 0.9.0)
-------------------------------------------------------------
-- 新增:/model 或 /models 自动从 API 拉取模型列表(/models 端点),
-  显示编号列表后用 /model <名称|编号> 直接切换;失败会提示原因。
-- 修复:忙碌指示器(状态栏 /-\ )等动画在无输入时不再静止——
-  帧循环改为无条件 60fps 渲染(无变化时输出为空,开销可忽略)。
-- 修复:滚动(PgUp/PgDn/End/滚轮)时整窗全量重绘,彻底消除
-  陈旧行残留 / 字符重叠问题;流式输出收缩也有兜底清行。
-
-0.9.0 更新(相对 0.8.0)
-------------------------------------------------------------
-- 新增:主题系统。/theme NAME 切换,设置页也可选:
-    dark(默认)/ light / terminal / nord / gruvbox / dracula / solarized
-- 新增:settings.json 的 "theme_colors" 字段可自定义配色(仅对
-  nord/gruvbox/dracula/solarized 生效),改文件保存后重启即生效:
-      "theme": "nord",
-      "theme_colors": {
-        "green": [163,190,140], "gold": [235,203,139],
-        "blue":  [129,161,193], "purple": [180,142,173],
-        "red":   [191,97,106],  "fg": [216,222,233],
-        "fg_dim": [140,160,184], "bg": [46,52,64],
-        "head_bg": [59,66,82],  "rule": [67,76,94]
-      }
-- 修复:滚动回看或生成内容收缩时,上一帧字符残留导致重叠重影。
+- 新增:网络层统一。所有 HTTP 请求走同一套传输层:连接超时 10 秒、
+  空闲超时 60 秒(60 秒收不到一个字节即断)、总时限 600 秒。重定向手动
+  跟随(最多 5 次,301/302/303 转为 GET,307/308 保持原方法),gzip /
+  deflate 自动解压,响应短读会明确报"截断"而不是半截答案。HTTP
+  4xx/5xx 会显示服务端错误正文(最多 2 KB)。
+- 新增:真实取消。回合进行中按 Esc(或再按一次 Ctrl+C)直接断开请求,
+  不再只是把流藏起来;--serve 客户端发 {"type":"cancel"} 同样生效。
+- 新增:/net doctor 网络体检。对当前端点(base_url + /models)做一次
+  健康检查,打印解析后的 URL、key 来源、代理变量、延迟;失败时指出
+  卡在哪一层(DNS / 连接 / TLS / 代理 / 超时 / 协议)。
+- 修复:Windows WinHTTP 两处缺陷——请求 URL 上的查询串被丢弃、读数据
+  失败被当成正常结束。
+- 新增:api_key_env。settings.json 里可写 "api_key_env": "环境变量名",
+  密钥只在启动时从环境变量读入内存,不落盘;与明文 "api_key" 同时
+  存在时 api_key_env 优先。
+- 配置:settings.json 改为原子写入(临时文件+改名),并带
+  "schema_version": 2;新版本新增的配置项在旧版本保存后不再丢失。
+- 结构与测试:SSE 解析、--serve 协议拆分为独立编译单元;新增
+  test_sse / test_http / test_retry 三个测试套件,Windows 26 套全过。
 
 一、启动
 ------------------------------------------------------------
@@ -112,7 +77,9 @@ AGENT_TRACE / AGENT_PLUGINS / AGENT_MODE / AGENT_THINKING
 
 按键:Enter 编辑选中项,Tab 移到下一项,Ctrl+S 保存并继续,Esc 跳过。
 保存后写入同目录下的 settings.json,下次启动自动读取;跳过后可随时
-用 /settings 补齐。
+用 /settings 补齐。settings.json 里的 "api_key" 可换成
+"api_key_env": "环境变量名",让密钥只在内存里、不落盘(两者都在时
+api_key_env 优先)。
 
 三、基本用法
 ------------------------------------------------------------
@@ -133,6 +100,8 @@ AGENT_TRACE / AGENT_PLUGINS / AGENT_MODE / AGENT_THINKING
     /provider    弹窗填写服务商(base_url / key / 模型)
     /settings    设置(价格 / 预算 / 工具开关,写入 settings.json)
     /usage       用量与成本环(快捷键 Ctrl+U)    /stats 一行统计
+    /net doctor  网络体检:端点/代理/哪一层失败一次说清
+    /plugin      插件源: /plugin list|add DIR|git:URL|remove N|reload
     /trajectory  事件轨迹(快捷键 Ctrl+T)
     /sessions    会话列表(快捷键 Ctrl+O,--sessions 目录模式)
     /save        立即保存会话到文件
@@ -143,7 +112,7 @@ AGENT_TRACE / AGENT_PLUGINS / AGENT_MODE / AGENT_THINKING
     / + 前缀自动联想命令,↑↓ 选择,Tab / Enter 补全或执行
     Ctrl+T  轨迹       Ctrl+U  用量      Ctrl+O  会话
     Ctrl+G  下一个会话                  Ctrl+S  设置页保存
-    Esc     关闭覆盖页 / 清空输入
+    Esc     关闭覆盖页 / 清空输入;回合进行中按下=取消当前请求
     PgUp/PgDn 或滚轮   滚动
     Ctrl+C  退出(请求进行中再按一次强制)
 
@@ -175,7 +144,10 @@ MCP 服务器在 settings.json 里配置(stdio JSON-RPC 2.0,一行一帧):
 
 它们的工具以 "<服务器名>_" 前缀注册,用 /mcp 查看连接状态与工具数。
 本地插件(可执行文件,同样是 stdio JSON-RPC)用 --plugins DIR 加载,
-插件通过 tools/list 自报工具。
+插件通过 tools/list 自报工具。插件协议还支持三项扩展:tools/list 的
+条目带 target/replace 可覆盖内置工具(元数据或连实现一起换)、
+hooks/list 广告 tool.before/after 生命周期钩子、initialize 结果里的
+skills 数组把 markdown 技能包注入系统提示词。
 
 七、用量与成本
 ------------------------------------------------------------
@@ -192,6 +164,8 @@ MCP 服务器在 settings.json 里配置(stdio JSON-RPC 2.0,一行一帧):
 - 中文显示为乱码:结果字符串为 UTF-8 而 Windows 控制台为 GBK 时,
   仅显示受影响,不影响功能(Windows 11 新版终端一般自动处理)。
 - 工具超时:默认 120 秒强制终止并向上报错,可让模型重试或拆分。
+- 网络超时:连接 10 秒 / 空闲 60 秒 / 总时限 600 秒;端点连不上先跑
+  /net doctor,它会告诉你是 DNS、连接、TLS、代理还是协议层的问题。
 - 程序闪退或异常退出时,请把同目录的 agent_crash.log 一并反馈。
 - 想重置"首次向导":删除运行目录下 .agent_first_run 后重启。
 

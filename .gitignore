@@ -11,8 +11,12 @@ browser_screenshots/
 
 # ---- 构建产物 ----------------------------------------------------------------
 /out/
+/out.legacy/
 /build/
 /out-linux/
+/.cache/
+/.tmp/
+/test_*.txt
 /desktop/node_modules/
 /desktop/dist/
 /desktop/src-tauri/target/
@@ -27,6 +31,10 @@ browser_screenshots/
 /releases/
 *.zip
 *.tar.gz
+
+# ---- 本地工具状态（不属于源码）-----------------------------------------------
+/.mimosa/
+/.zcode/
 
 # ---- 编辑器 / 系统 ------------------------------------------------------------
 .vscode/

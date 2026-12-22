@@ -1,0 +1,228 @@
+# Changelog
+
+All notable changes to Ember are recorded here. The version in `VERSION` is the
+single source of truth; release packages are cut from that number. Entries for
+0.8.0 and later are backfilled from the packaged release notes and git history;
+builds before 0.8.0 shipped no per-version notes.
+
+## Unreleased
+
+### Plugins (A-track, milestone 1)
+
+- Transport extracted to `RpcProcess` (`agent/include/agent/rpc.hpp` +
+  `agent/src/rpc.cpp`): spawn/teardown, line-framed JSON-RPC 2.0, request
+  correlation and fire-and-forget notifications, shared by native plugins,
+  MCP stdio servers and future delegate agents. `PluginProcess` now extends it.
+- Tool override protocol: `tools/list` entries may carry `target` (a
+  registered tool to patch) and `replace` (true also moves the implementation
+  to the plugin). Metadata-only overrides re-skin description/parameters;
+  unknown targets are skipped, never created. New
+  `ToolRegistry::override(name, patch)`. Native plugins only — MCP tools
+  keep their `<server>_` prefix isolation.
+- Lifecycle hooks: plugins advertise `tool.before` / `tool.after` via
+  `hooks/list` (3 s budget at startup; a plugin that does not speak the
+  extension costs nothing but its error reply). Every dispatch through
+  `App::execTool` — main turns and sub-agents — emits `events/emit`
+  notifications with `{tool, arguments, ok, duration_ms, result(capped 2 KB)}`.
+- Skill bundles: the initialize result may advertise `skills`
+  (`[{name, content}]`, markdown); they are injected into the system prompt
+  at turn start via `pluginSkillsText`, capped at 8 KB.
+- `test_plugins` extended (overrides incl. unknown-target skip, hook fan-out
+  against a live child, skill extraction/rendering); `examples/plugin_echo`
+  grew env-switched modes (`ECHO_PLUGIN_OVERRIDE/HOOKS/SKILLS/LOG`) so one
+  helper covers the plain and extension protocols.
+
+### Plugins (A-track, milestone 2)
+
+- `AppConfig.plugins` (settings `plugins` array + settings-UI field) holds
+  plugin sources — a local dir or `git:<url>`, cloned once into
+  `defaultManagedPluginsDir()` via the system git. Directories may carry a
+  `plugin.json` manifest (`name`, `version`, `entry` single-or-list, extra
+  `skills`); without one every plugin-capable executable is scanned (legacy
+  behavior, now via `loadPluginDir`).
+- New `/plugin list|add DIR|git:URL|remove N|reload`. Unloading reverts
+  overrides and removes added tools (new `ToolRegistry::revert`/`remove`;
+  nested overrides stack per tool) so a reload cannot leave patched builtins
+  behind. `--plugins DIR` keeps working.
+- `test_plugins` +2 blocks (manifest incl. the missing-entry error,
+  revert/remove machinery), `test_settings` +1 key roundtrip.
+
+### Interface
+
+- The TUI is re-skinned to opencode 2.x's terminal language: a flat,
+  transparent canvas (the terminal's own background shows through; only the
+  prompt and turn cards paint one) with no header bar or frame, the
+  `┃`-railed prompt card pinned to the bottom (the home screen centers a
+  75-column prompt under the two-tone wordmark), the
+  `Build · model provider [think:x] ctx N` metadata row, the `╹▀▀` bottom cap
+  and a footer carrying the working directory (or transient status) on the
+  left and the build tag on the right. User turns render as raised cards with
+  the same rail. Full-screen pages (sessions, usage, trajectory, settings,
+  command palette) no longer paint a status-bar slab either: their hint row is
+  transparent like the rest of the canvas.
+- Theme names: `opencode` (the new default look) and `opencode-light`, with
+  `dark`/`light` kept as aliases so existing settings files keep working; the
+  old light palette moved to `daylight`.
+
+### Documentation
+
+- `CHANGELOG.md` backfilled for 0.8.0–0.10.1 from the packaged release notes
+  and git history (the per-version notes used to live only in
+  `releases/*/README.txt`; builds before 0.8.0 shipped none).
+- The packaged README template now documents the 0.11.0 networking semantics,
+  `/net doctor`, `Esc`-cancellation and `api_key_env`.
+
+## 0.11.0
+
+### Networking
+
+- One transport layer (`agent/src/http.cpp`) now backs every request, with
+  explicit connect / idle / total timeouts instead of a single 120s cap.
+- Fixed two WinHTTP defects: the query string was dropped from request URLs, and
+  a failed `WinHttpReadData` was silently treated as a complete response.
+- Redirects are followed manually (max 5, method-preserving 307/308), `gzip` /
+  `deflate` bodies are decompressed, and short `Content-Length` reads surface as
+  `NetError::Truncated` rather than a half answer.
+- POSIX path: `curl_global_init` once, handle reuse per thread, `CURLOPT_NOSIGNAL`,
+  `ACCEPT_ENCODING`, low-speed aborts and `CURLE_*` mapped to `NetError`.
+- Real cancellation: `ChatOptions::cancel` aborts the socket; `Esc` / a second
+  `Ctrl+C` during a turn, or `{"type":"cancel"}` in `--serve`, stops the request
+  and returns `-3`.
+- HTTP 4xx/5xx now print up to 2 KB of the server error body.
+- `RetryPolicy` (`agent/include/agent/retry.hpp`) centralises chat/tool retry
+  counts and backoff; `/net doctor` diagnoses endpoint, proxy and transport
+  layer in one command.
+- SSE parsing moved to `agent/include/agent/sse.hpp` + `agent/src/sse.cpp`
+  (CRLF, multi-line data, comments, 1 MiB line guard).
+
+### Structure
+
+- First `app.cpp` split: the `--serve` NDJSON protocol and its status/notice
+  emitters moved to `agent/src/app_serve.cpp` (4770 → 4364 lines in `app.cpp`),
+  with shared declarations in `agent/src/app_internal.hpp`.
+
+### Configuration
+
+- `settings.json` writes are atomic (temp file + rename).
+- Schema v2: `"schema_version": 2` is written and keys added by newer builds are
+  preserved instead of being dropped on save.
+
+### Compatibility and engineering
+
+- README no longer claims macOS support that has no build script or CI job.
+- GitHub Actions CI builds and tests Linux (gcc) and Windows (mingw-w64).
+- `build.ps1`, `build-linux.sh` and the CMake targets know about the new
+  translation units.
+
+### Tests
+
+- 26 suites pass on Windows. New: `test_sse` (34 checks), `test_http`
+  (17 checks, Windows skips the loopback timeout case documented in the test),
+  `test_retry` (13 checks); `test_settings` gained unknown-key preservation
+  coverage (56 checks).
+
+## 0.10.1
+
+### Fixed
+
+- SGR mouse decoding subtracted 32 from every button code (bit 32 means
+  "drag", not the base offset), so left clicks decoded as scroll-up and the
+  wheel was dead; the Windows console encoder added 32 to all events. Encoding
+  and decoding now share one bit definition (`test_core` +4 checks).
+- Windows `shell_exec`/`verify` stopped reading the pipe at `max_chars`, leaving
+  the child blocked on a 4 KB buffer — the command finished but was reported as
+  `timed_out`. Truncation now keeps draining and appends `\n...[truncated]`.
+- POSIX `runCommandCaptured` never read its `timeout_ms`; rewritten as
+  fork/dup2/execl with a poll deadline, SIGKILL on timeout and
+  `WEXITSTATUS` exit codes.
+- POSIX: background tasks drain the pipe after reaping the child (output was
+  dropped) and kill by pid instead of `kill(-1)`; the plugins handshake no
+  longer calls `stop()` while holding its own lock (deadlock) and reads
+  non-blocking; `shell_exec` interprets `pclose`'s wait status via
+  `WEXITSTATUS`; session and cache directories share one XDG/AppData resolver;
+  the TUI paints a frame before the event loop.
+- `test_alltools`' MiniServer accepted connections without socket timeouts and
+  could hang `join()` forever; 2 s `SO_RCVTIMEO`/`SO_SNDTIMEO` added.
+
+### Added and changed
+
+- `/think` accepts `max`, DeepSeek V4's name for its strongest tier; ten
+  hand-copied tier lists (CLI help, settings hints, packaged README, desktop
+  selector) were aligned — the desktop `THINK_LEVELS` could not select `max`
+  at all.
+- License moved from a claimed-but-missing MIT to **AGPL-3.0-only**; both
+  packages carry `LICENSE` (`pack.ps1` fails hard when it is missing),
+  `build-linux.sh` sources `verify.sh` / `README-linux.txt` from
+  `tools/package/templates`, and `.sh` files are pinned to LF.
+- Release packaging switched to in-tree `releases/` archives alongside the
+  GitHub Release assets.
+- CMake: `test_desktop` / `test_inputflow` moved into the `agent_core` branch
+  (with `EMBER_VERSION` for the latter), and `agent_core`'s winhttp / ws2_32 /
+  UIA / OLE / curl links became `PUBLIC` so test executables inherit them.
+
+## 0.10.0
+
+### Added
+
+- `VERSION` single source of truth, injected into the binary by every build
+  path; `agent --version` prints it and the TUI shows `v<version> <cols>x<rows>`.
+- MCP client: `mcp_servers` in `settings.json` attaches stdio MCP servers,
+  tools register under a `<server>_` prefix, `/mcp` shows connection state.
+- Multiple providers with model groups: `providers` define endpoints, `groups`
+  bind models to them; `/model <name|#>` switches the model together with its
+  base URL and key.
+- Thinking strength: `/think auto|none|minimal|low|medium|high`, adapted
+  per provider via `thinking_style` (effort / thinking / enable_thinking /
+  chat_template_kwargs).
+- Workspaces: `/ws list|use N|add PATH|rm N|on|off`; with `workspace_guard`
+  on, out-of-workspace tool access asks for approval first.
+- Run modes: `/mode standard|minimal|ptc|creator`; `ptc` mode exposes
+  `run_code` for multi-step tool programs, `creator` does runtime self-checks.
+- Tools: `rag_index`/`rag_search`, `todowrite`, `remember`/`recall`,
+  `verify`, `git_status`/`git_diff`/`git_log`/`git_commit`,
+  `subagent`/`subagent_parallel`, `file_list`, `ask_user`.
+- `--serve`: headless NDJSON protocol for the desktop shell and scripts,
+  sharing the terminal's command implementations with `notice` receipts.
+- `desktop/`: Tauri 2 + React 19 + TypeScript shell that runs
+  `agent --serve` as a sidecar; the design system lives in
+  `FRONTEND_DESIGN.md`.
+
+## 0.9.1
+
+- `/model` (or `/models`) fetches the model list from the endpoint's
+  `/models` API; `/model <name|#>` switches directly, failures say why.
+- Fixed: busy indicators froze without input — the frame loop now renders
+  unconditionally at 60 fps (empty output when nothing changed).
+- Fixed: scrolling (PgUp/PgDn/End/wheel) triggered a full-window repaint,
+  which ends the lingering stale-row / character-overlap problems; streaming
+  shrink also clears leftover lines.
+
+## 0.9.0
+
+- Theme system: `/theme dark|light|terminal|nord|gruvbox|dracula|solarized`,
+  also selectable in settings; `theme_colors` in `settings.json` overrides the
+  palette for nord/gruvbox/dracula/solarized.
+- Fixed: ghost characters from the previous frame when scrolling back or
+  shrinking streaming output.
+
+## 0.8.0
+
+- Fixed: over-long status-bar text crashed the program (`/sessions` triggered
+  it); uncaught exceptions no longer exit — the terminal is restored and
+  `agent_crash.log` written.
+- Fixed: `--session` persistence was throttled to 30 s, losing the last turns
+  on quick exit; `/save`, `/clear`, `/new`, session switches and exit now
+  force an immediate save.
+- Added: command palette (Ctrl+P), `/` prefix suggestions (↑↓/Tab/Enter),
+  `/save`; `/help` and `--help` list the command ↔ CLI flag mapping.
+- Added: `/model` and `/json` are safely refused while a request is running.
+- Worker / background thread exceptions surface as error events instead of
+  crashing the process.
+
+## 0.7.0 and earlier
+
+No per-version notes were packaged for 0.6.0–0.7.1; the READMEs bundled with
+those builds were stale template copies, so their history is not recoverable.
+The feature set of that era (TUI chat over OpenAI-compatible endpoints, shell /
+file / web tools, trajectory log, stdio JSON-RPC plugins, multi-session, first
+themes) is visible in the surviving package READMEs.
