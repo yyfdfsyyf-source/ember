@@ -1036,36 +1036,78 @@ void App::persistSession(bool force) {
 }
 
 std::string App::askUser(std::string const& question) {
+  auto req = std::make_shared<AskRequest>();
   {
-    std::unique_lock lk(askMutex_);
-    askQuestion_ = question;
-    askAnswer_.clear();
-    askAnswered_ = false;
+    std::lock_guard lk(askMutex_);
+    req->id = askNextId_++;
+    req->question = question;
+    askPending_.push_back(req);
   }
   if (cfg_.serveMode) {
-    // Headless: the question goes out as an event and the frontend answers with
-    // {"type":"answer","text":...}; never hang on a frontend that went away.
+    // Headless: the question goes out as an event (with its id, so the client
+    // can answer a specific request) and the frontend answers with
+    // {"type":"answer","id":N,"text":...}; never hang on a frontend that went
+    // away.
     mini::Value q = serveEvent("ask");
+    q.set("id", mini::Value::makeInt(req->id));
     q.set("question", mini::Value::makeString(question));
     serveEmit(q);
   }
   std::unique_lock lk(askMutex_);
+  auto done = [&req] { return req->answered; };
   if (cfg_.serveMode) {
-    if (!askCv_.wait_for(lk, std::chrono::minutes(5), [this] { return askAnswered_; })) {
-      askQuestion_.clear();
-      return std::string();
-    }
+    req->cv.wait_for(lk, std::chrono::minutes(5), done);
   } else {
-    askCv_.wait(lk, [this] { return askAnswered_; });
+    // Poll instead of waiting forever: a cancelled parent turn or app shutdown
+    // must be able to abandon the approval instead of parking the worker.
+    while (!req->answered) {
+      if (cancelFlag_ && cancelFlag_->load(std::memory_order_relaxed)) break;
+      if (!running_) break;
+      req->cv.wait_for(lk, std::chrono::milliseconds(100));
+    }
   }
-  std::string ans = askAnswer_;
-  askQuestion_.clear();  // leave ask mode in the UI thread
+  std::string ans = req->answered ? req->answer : std::string();
+  askPending_.erase(std::remove(askPending_.begin(), askPending_.end(), req),
+                    askPending_.end());
   return ans;
+}
+
+void App::answerAsk(std::string const& answer, int id) {
+  std::shared_ptr<AskRequest> req;
+  {
+    std::lock_guard lk(askMutex_);
+    if (askPending_.empty()) return;
+    if (id <= 0) {
+      req = askPending_.front();
+      askPending_.erase(askPending_.begin());
+    } else {
+      auto it = std::find_if(askPending_.begin(), askPending_.end(),
+                             [id](std::shared_ptr<AskRequest> const& r) {
+                               return r->id == id;
+                             });
+      if (it == askPending_.end()) return;
+      req = *it;
+      askPending_.erase(it);
+    }
+    req->answer = answer;
+    req->answered = true;
+  }
+  req->cv.notify_all();
+}
+
+std::string App::currentAsk() const {
+  std::lock_guard lk(askMutex_);
+  return askPending_.empty() ? std::string() : askPending_.front()->question;
+}
+
+int App::currentAskId() const {
+  std::lock_guard lk(askMutex_);
+  return askPending_.empty() ? 0 : askPending_.front()->id;
 }
 
 bool App::asking() const {
   std::lock_guard lk(askMutex_);
-  return !askQuestion_.empty() && !askAnswered_;
+  return !askPending_.empty();
 }
 
 std::string App::runSubagent(std::string const& description, std::string const& prompt,
@@ -3144,12 +3186,11 @@ void App::handleEvent(tui::Event const& e) {
     }
     if (asking()) {
       // The worker thread is parked waiting for an answer: route typing into
-      // the input line; Enter delivers the reply, Escape cancels.
+      // the input line; Enter delivers the reply, Escape cancels. Replies are
+      // keyed to the question id currently on screen.
       if (e.ch == tui::KeyEscape) {
-        std::unique_lock lk(askMutex_);
-        askAnswer_ = "";
-        askAnswered_ = true;
-        askCv_.notify_all();
+        int id = currentAskId();
+        if (id) answerAsk("", id);
         input_.clear();
         return;
       }
@@ -3162,12 +3203,8 @@ void App::handleEvent(tui::Event const& e) {
         te.source = "ask";
         te.text = ans;
         traj_.append(te);
-        {
-          std::unique_lock lk(askMutex_);
-          askAnswer_ = ans;
-          askAnswered_ = true;
-        }
-        askCv_.notify_all();
+        int id = currentAskId();
+        if (id) answerAsk(ans, id);
       }
       return;
     }
@@ -4684,10 +4721,7 @@ void App::render() {
   std::string thinkTag =
       cfg_.thinking == "auto" ? std::string() : " [think:" + cfg_.thinking + "]";
   std::string askText;
-  if (asking()) {
-    std::lock_guard lk(askMutex_);
-    askText = askQuestion_;
-  }
+  if (asking()) askText = currentAsk();
 
   int const railX = L.x;
   int const textX = L.compact ? L.x + 2 : L.x + 3;

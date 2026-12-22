@@ -380,6 +380,61 @@ int main() {
     CHECK(screenText(app).find("[think:") == std::string::npos);  // tag leaves chrome
   }
 
+  // --- ID-keyed approvals: concurrent askers never clobber each other -------
+  {
+    std::string a1, a2;
+    std::thread t1([&] { a1 = app.askUser("approve A?"); });
+    std::thread t2([&] { a2 = app.askUser("approve B?"); });
+    auto pendingSize = [&] {
+      std::lock_guard lk(app.askMutex_);
+      return app.askPending_.size();
+    };
+    for (int i = 0; i < 200 && pendingSize() < 2; i++)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(pendingSize() == 2);  // both requests kept, not overwritten
+    std::string first = app.currentAsk();
+    CHECK(first == "approve A?" || first == "approve B?");
+    int id1 = app.currentAskId();
+    CHECK(id1 > 0);
+    app.answerAsk(first == "approve A?" ? "yes-A" : "yes-B", id1);
+    std::string second = first == "approve A?" ? "approve B?" : "approve A?";
+    for (int i = 0; i < 200 && app.currentAsk() != second; i++)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(app.currentAsk() == second);
+    int id2 = app.currentAskId();
+    CHECK(id2 > id1);
+    app.answerAsk(second == "approve A?" ? "yes-A" : "yes-B", id2);
+    t1.join();
+    t2.join();
+    CHECK(a1 == "yes-A");
+    CHECK(a2 == "yes-B");
+    CHECK(!app.asking());
+    CHECK(app.currentAsk().empty());
+
+    // A stale reply (wrong id) must not answer a different pending question.
+    std::string a3;
+    std::thread t3([&] { a3 = app.askUser("approve C?"); });
+    for (int i = 0; i < 200 && app.currentAsk() != "approve C?"; i++)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(app.currentAsk() == "approve C?");
+    int idC = app.currentAskId();
+    app.answerAsk("stale", idC + 999);
+    CHECK(app.asking());
+    app.answerAsk("ok-C", idC);
+    t3.join();
+    CHECK(a3 == "ok-C");
+
+    // Cancelling the parent turn abandons a parked approval instead of hanging.
+    if (!app.cancelFlag_) app.cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
+    app.cancelFlag_->store(true);
+    std::string a4;
+    std::thread t4([&] { a4 = app.askUser("approve D?"); });
+    t4.join();
+    CHECK(a4.empty());
+    CHECK(!app.asking());
+    app.cancelFlag_->store(false);
+  }
+
   if (g_fail == 0) {
     std::cout << "ALL INPUT-FLOW CHECKS PASSED\n";
     return 0;

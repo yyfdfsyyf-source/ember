@@ -254,8 +254,18 @@ class App {
   // Report the per-turn token ledger to the trajectory (TurnEnd event).
   void appendTurnEndTraj(int turn, int rc);
   // Blocks the worker thread until the user answers (or cancels); returns "" on
-  // cancel. Called through the ask_user tool only.
+  // cancel. Multiple worker threads (parallel sub-agents, approvals) may call
+  // this concurrently: every request gets its own id and queue slot, so one
+  // question can never overwrite another.
   std::string askUser(std::string const& question);
+  // Answer the oldest pending question (or the one with `id` when > 0).
+  // Safe to call from the UI thread or the serve-mode input loop.
+  void answerAsk(std::string const& answer, int id = 0);
+  // Question the UI should currently display (oldest unanswered), or "".
+  std::string currentAsk() const;
+  // Id of the oldest pending question (0 when none); pass to answerAsk() so a
+  // stale reply cannot be delivered to a different request.
+  int currentAskId() const;
   bool asking() const;
   // Runs one tool and records its wall time in the session usage stats.
   std::string execTool(std::string const& name, std::string const& argsJson);
@@ -391,13 +401,20 @@ class App {
   bool streamReasoning_ = false;  // active stream block is dim reasoning (not answer)
   uint64_t frame_ = 0;
 
-  // ask_user bridge: the worker thread parks in askUser() until the UI thread
-  // collects a reply from the input line.
+  // ask_user / approval bridge: each worker thread that needs an answer parks
+  // in askUser() on its own request slot; the UI answers the oldest pending
+  // request (FIFO). ID-keyed so concurrent sub-agents cannot clobber each
+  // other's question or answer, and a cancelled turn can abandon its slot.
+  struct AskRequest {
+    int id = 0;
+    std::string question;
+    std::string answer;
+    bool answered = false;
+    std::condition_variable cv;
+  };
   mutable std::mutex askMutex_;
-  std::condition_variable askCv_;
-  std::string askQuestion_;
-  std::string askAnswer_;
-  bool askAnswered_ = false;
+  std::vector<std::shared_ptr<AskRequest>> askPending_;  // unanswered, FIFO
+  int askNextId_ = 1;
 
   // Background-task completion notices, injected into the next worker turn so
   // the model learns a task finished without polling.
