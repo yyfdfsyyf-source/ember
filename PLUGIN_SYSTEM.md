@@ -141,7 +141,15 @@ Ember (C++)
 ## 9. 里程碑顺序
 
 1. **抽 `RpcProcess` 基类 + 协议扩展（override/hooks/skills）+ 测试** → 轨道 A 1-3
+   ✅ 已完成（2026-10-31）：`agent/include/agent/rpc.hpp`、`ToolRegistry::override`、
+   `hooks/list` + `events/emit`（`emitPluginEvent`，`App::execTool` 前后通知）、
+   initialize 结果里的 `skills`（`pluginSkillsText` 注入系统提示词）；
+   `test_plugins` 覆盖三能力，`examples/plugin_echo` 用环境变量切换模式。
 2. **插件管理**（`/plugin`、config、settings UI）→ 轨道 A 4
+   ✅ 已完成（2026-10-31）：`AppConfig.plugins`（settings `plugins` 数组 + UI 字段，
+   `git:` 源克隆进 `defaultManagedPluginsDir()`）、`plugin.json` manifest
+   （`readPluginManifest`/`loadPluginDir`）、`/plugin list|add|remove|reload`
+   （卸载走 `ToolRegistry::revert`/`remove`，override 可栈式恢复）。
 3. **MCP 客户端 + fake server 测试** → 轨道 C
 4. **dsh 客户端**（spawn 精简 profile + 事件流映射）+ mock 测试 → 轨道 B
 
