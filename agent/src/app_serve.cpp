@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -30,9 +31,13 @@ namespace {
 
 struct ServeInbox {
   std::mutex mutex;
+  std::condition_variable spaceCv;  // reader waits here when the inbox is full
   std::vector<std::string> lines;
+  bool stop = false;                // set on shutdown to release the reader
   std::atomic<bool> eof{false};
 };
+
+constexpr size_t kServeInboxMax = 1024;  // bounded command queue (backpressure)
 
 void serveEmitStreamEvent(StreamEvent const& ev) {
   switch (ev.kind) {
@@ -340,14 +345,22 @@ void App::serveSet(std::string const& key, std::string const& value) {
 
 int App::runServe() {
   auto inbox = std::make_shared<ServeInbox>();
+  // Outbound events go through a bounded queue + writer thread so a stalled
+  // frontend backpressures producers instead of blocking them on stdout.
+  serveOutStart();
   // Blocking stdin reads must not stall the event pump, so lines go through a
-  // queue. Detached: getline cannot be interrupted portably, and the process
-  // exits right after the loop, which reclaims it.
+  // bounded queue. A full queue makes the reader wait (backpressure to the
+  // frontend via the stdin pipe) instead of silently dropping commands.
+  // Detached: getline cannot be interrupted portably; the process exits right
+  // after the loop, which reclaims it.
   std::thread reader([inbox] {
     std::string line;
     while (std::getline(std::cin, line)) {
-      std::lock_guard lk(inbox->mutex);
-      if (inbox->lines.size() >= 1024) continue;  // runaway frontend: drop, don't grow
+      std::unique_lock lk(inbox->mutex);
+      inbox->spaceCv.wait(lk, [&] {
+        return inbox->stop || inbox->lines.size() < kServeInboxMax;
+      });
+      if (inbox->stop) return;
       inbox->lines.push_back(std::move(line));
     }
     inbox->eof = true;
@@ -397,7 +410,11 @@ int App::runServe() {
 
     bool quit = false;
     if (haveLine) {
+      inbox->spaceCv.notify_one();  // reader may push the next command
       mini::Value cmd = mini::parse(line);
+      // Optional client-supplied "req" is echoed on every event emitted while
+      // handling this command, so a frontend can correlate replies.
+      serveBeginRequest(cmd);
       std::string const type = serveStringField(cmd, "type");
       if (type == "prompt") {
         std::string const text = serveStringField(cmd, "text");
@@ -490,6 +507,7 @@ int App::runServe() {
       } else {
         serveEmitError("command without a type field");
       }
+      serveEndRequest();
     }
 
     bool inboxEmpty = false;
@@ -503,9 +521,21 @@ int App::runServe() {
     std::this_thread::sleep_for(std::chrono::milliseconds(8));
   }
 
-  // A shutdown mid-turn must not hang the exit: the process teardown reclaims
-  // the worker, but a finished turn still gets its session saved.
-  if (!busy_ && worker_.joinable()) worker_.join();
+  // Clean teardown: release the reader thread, cancel a turn that is still in
+  // flight (and unblock approvals parked in askUser), stop the outbound writer
+  // first so a worker blocked on a full output queue is released, then join
+  // the worker (no joinable std::thread left behind) and persist the session.
+  {
+    std::lock_guard lk(inbox->mutex);
+    inbox->stop = true;
+  }
+  inbox->spaceCv.notify_all();
+  if (busy_) {
+    if (cancelFlag_) cancelFlag_->store(true);
+    running_ = false;  // wakes approvals waiting in askUser()
+  }
+  serveOutStop();
+  if (worker_.joinable()) worker_.join();
   persistSession(true);
   return 0;
 }
