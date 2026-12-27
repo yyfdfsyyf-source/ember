@@ -308,10 +308,14 @@ std::string capToolResult(std::string result, size_t cap) {
     }
     return out;
   }
-  // Plain-text fallback: tail truncation with a marker.
-  result.resize(cap);
-  result += "\n...[truncated >" + std::to_string(cap) + " bytes]";
-  return result;
+  // Plain-text fallback: keep the head and the tail (test summaries and error
+  // lines usually sit at the end) with an explicit omission marker.
+  size_t head = cap / 3;
+  size_t tail = cap - head;
+  std::string out = result.substr(0, head);
+  out += "\n...[truncated " + std::to_string(result.size() - cap) + " bytes]\n";
+  out += result.substr(result.size() - tail);
+  return out;
 }
 
 std::string toPlainText(std::string const& in) {
@@ -454,6 +458,14 @@ bool compactConversation(Client& client, std::vector<Message>& messages, ChatOpt
   if (budgetTokens == 0 || total <= budgetTokens) return false;
 
   size_t start = (messages.empty() || messages[0].role == "system") ? 1 : 0;
+  // The first user message carries the original request and its exact
+  // constraints; never fold it into the summary, only compress what follows.
+  for (size_t i = start; i < messages.size(); i++) {
+    if (messages[i].role == "user") {
+      start = i + 1;
+      break;
+    }
+  }
   size_t end = safeBoundary(messages, start);
 
   size_t excess = total - (budgetTokens * 3) / 4;  // leave headroom

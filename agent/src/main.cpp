@@ -20,7 +20,9 @@ void printHelp() {
       "  --base-url URL      API base URL, e.g. http://localhost:11434/v1\n"
       "                      (env AGENT_BASE_URL)\n"
       "  --api-key KEY       API key (env AGENT_API_KEY or OPENAI_API_KEY)\n"
-"  --system TEXT       system prompt\n"
+"  --system TEXT       system prompt (replaces the built-in profile)\n"
+  "  --prompt-profile NAME  interactive (default) | unattended | minimal\n"
+  "                      (env AGENT_PROMPT_PROFILE)\n"
   "  --budget N          context budget in tokens (0 disables; default 6000)\n"
   "  --tool-cap N        tool result byte cap (0 = unlimited; default 4096)\n"
   "  --no-prune          disable redundant-output pruning before each request\n"
@@ -104,6 +106,7 @@ int main(int argc, char** argv) {
   cfg.model = envOr("AGENT_MODEL", cfg.model);
   cfg.apiKey = envOr("AGENT_API_KEY", envOr("OPENAI_API_KEY", ""));
   cfg.systemPrompt = envOr("AGENT_SYSTEM_PROMPT", cfg.systemPrompt);
+  cfg.promptProfile = envOr("AGENT_PROMPT_PROFILE", cfg.promptProfile);
   cfg.sessionPath = envOr("AGENT_SESSION", cfg.sessionPath);
   cfg.sessionDir = envOr("AGENT_SESSIONS", cfg.sessionDir);
   cfg.pluginsDir = envOr("AGENT_PLUGINS", cfg.pluginsDir);
@@ -139,6 +142,8 @@ int main(int argc, char** argv) {
       cfg.apiKey = next("--api-key");
     } else if (a == "--system") {
       cfg.systemPrompt = next("--system");
+    } else if (a == "--prompt-profile") {
+      cfg.promptProfile = next("--prompt-profile");
     } else if (a == "--budget") {
       cfg.budgetTokens = (size_t)std::strtoull(next("--budget"), nullptr, 10);
     } else if (a == "--tool-cap") {

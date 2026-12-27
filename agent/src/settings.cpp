@@ -1,5 +1,6 @@
 #include "agent/app.hpp"
 #include "agent/mode.hpp"
+#include "agent/prompts.hpp"
 #include "agent/settings.hpp"
 #include "minijson.hpp"
 #include <cstdlib>
@@ -154,6 +155,8 @@ bool loadSettingsFile(std::string const& path, AppConfig& cfg) {
   }
   if ((v = root.get("system_prompt")) && v->type == mini::Value::String)
     cfg.systemPrompt = v->s;
+  if ((v = root.get("prompt_profile")) && v->type == mini::Value::String)
+    cfg.promptProfile = v->s;
   if ((v = root.get("theme")) && v->type == mini::Value::String) cfg.theme = v->s;
   if ((v = root.get("mode")) && v->type == mini::Value::String) cfg.mode = v->s;
   if ((v = root.get("thinking")) && v->type == mini::Value::String)
@@ -297,6 +300,7 @@ bool saveSettingsFile(std::string const& path, AppConfig const& cfg) {
     root.set("groups", std::move(arr));
   }
   root.set("system_prompt", mini::Value::makeString(cfg.systemPrompt));
+  root.set("prompt_profile", mini::Value::makeString(cfg.promptProfile));
   root.set("theme", mini::Value::makeString(cfg.theme));
   root.set("mode", mini::Value::makeString(cfg.mode));
   root.set("thinking", mini::Value::makeString(thinkingLevelFromString(cfg.thinking)));
@@ -454,10 +458,17 @@ std::vector<tui::Field> buildSettingsFields(AppConfig const& cfg,
   fields.push_back(f);
 
   f = tui::Field{};
+  f.label = "prompt profile";
+  f.tag = "prompt_profile";
+  f.value = cfg.promptProfile;
+  f.hint = "interactive | unattended | minimal";
+  fields.push_back(f);
+
+  f = tui::Field{};
   f.label = "system prompt";
   f.tag = "system_prompt";
   f.value = cfg.systemPrompt;
-  f.hint = "one line";
+  f.hint = "empty = built-in profile; non-empty overrides";
   fields.push_back(f);
 
   f = tui::Field{};
@@ -618,6 +629,8 @@ void applySettingsFields(AppConfig& cfg, std::vector<tui::Field> const& fields,
       cfg.plugins = std::move(list);
     } else if (f.tag == "workspace_guard") {
       cfg.workspaceGuard = (f.value == "1");
+    } else if (f.tag == "prompt_profile") {
+      cfg.promptProfile = isPromptProfile(f.value) ? f.value : "interactive";
     } else if (f.tag == "system_prompt") {
       cfg.systemPrompt = f.value;
     } else if (f.tag == "theme") {

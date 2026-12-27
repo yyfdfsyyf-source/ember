@@ -56,21 +56,11 @@ struct AppConfig {
   std::string apiKeyEnv;  // if non-empty, load the key from this env var at startup
   std::string model = "llama3.2";
   std::vector<std::string> models;  // extra configured models for /model switching & Tab completion
-  std::string systemPrompt =
-      "You are Ember, a software-engineering agent inside a terminal. You help the user "
-      "build and fix software by inspecting the codebase and running real tools.\n"
-      "Work habits:\n"
-      "- Be small-step: inspect before you act, act before you claim.\n"
-      "- After changing code, run the project's build and tests to verify; if they "
-      "fail, read the failure, fix, and re-verify. Never repeat the same wrong move twice.\n"
-      "- Prefer dedicated tools (file_read/file_write/edit/patch/grep/glob) over shell "
-      "for file work; use shell_exec for builds, tests, git and anything that runs a "
-      "program.\n"
-      "- Use background_start for long-running work and check background_status when "
-      "asked, you will also be notified when it finishes.\n"
-      "- Read files before editing them so your edits match exact text. State what you "
-      "changed and one line of evidence (e.g. a test that now passes).\n"
-      "- When stuck, ask the user (ask_user) instead of guessing.";
+  // Empty = use the built-in composed prompt selected by `promptProfile`.
+  // A non-empty value replaces it verbatim (--system / AGENT_SYSTEM_PROMPT / settings).
+  std::string systemPrompt;
+  // "interactive" (default) | "unattended" | "minimal".
+  std::string promptProfile = "interactive";
   size_t budgetTokens = 6000;  // 0 disables context compression
   bool jsonMode = false;
   // --serve: headless NDJSON stdio protocol instead of the TUI (desktop
@@ -302,6 +292,10 @@ class App {
   void persistSession(bool force = false);
 
   AppConfig cfg_;
+  // Session-pinned system prompt (ZCode-style snapshot): the exact same bytes
+  // are reused across turns until an input that affects composition changes.
+  std::string pinnedSysSignature_;
+  std::string pinnedSysPrompt_;
   ToolRegistry tools_;
   Client client_;
   std::vector<std::unique_ptr<PluginProcess>> plugins_;

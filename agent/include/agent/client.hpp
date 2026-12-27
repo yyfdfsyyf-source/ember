@@ -64,6 +64,17 @@ class Client {
   std::shared_ptr<DiskCache> respCache_;
 };
 
+// Loop-level recovery policy. Defaults are conservative: all recovery is
+// bounded, and no process nagging or verification gate is injected.
+struct TurnLoopPolicy {
+  size_t compactBudgetTokens = 0;  // 0 disables in-turn compaction (app passes cfg_.budgetTokens)
+  int maxLengthContinuations = 2;  // 3 consecutive finish_reason=length replies -> accept partial
+  int maxEmptyContinuations = 2;   // 3 consecutive empty replies -> accept partial
+  int maxRepeatedCallStreak = 3;   // same tool call 3 rounds in a row -> stop re-executing
+  int rapidRefillToolTurns = 3;    // min tool rounds after compaction before another is allowed
+  int rapidRefillMax = 3;          // consecutive compacts before the breaker trips
+};
+
 // One full agent turn: chat -> execute tool calls via `executor` -> repeat
 // until a final text answer. Appends every message to `messages`.
 // Returns 0 on success; negative on error/limit.
@@ -71,6 +82,7 @@ class Client {
 // (the turn keeps going until the model stops calling tools on its own).
 int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& opts,
             std::function<std::string(std::string const& name, std::string const& argsJson)> executor,
-            std::function<void(StreamEvent const&)> onEvent, int maxToolLoops = 0);
+            std::function<void(StreamEvent const&)> onEvent, int maxToolLoops = 0,
+            TurnLoopPolicy policy = {});
 
 }  // namespace agent

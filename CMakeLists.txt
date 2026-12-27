@@ -57,6 +57,7 @@ add_library(agent_core STATIC
   agent/src/trajectory.cpp
   agent/src/usage.cpp
   agent/src/cache.cpp
+  agent/src/prompts.cpp
 )
 target_include_directories(agent_core PUBLIC agent/include)
 target_compile_options(agent_core PRIVATE ${TUI_WARNINGS})
@@ -126,7 +127,7 @@ foreach(src ${TEST_SOURCES})
     continue()  # exercise the CDP / UI Automation paths, which are not built here
   endif()
   add_executable(${name} ${src})
-  if(name STREQUAL "test_client" OR name STREQUAL "test_tools" OR name STREQUAL "test_context"
+  if(name STREQUAL "test_loop" OR name STREQUAL "test_prompts" OR name STREQUAL "test_client" OR name STREQUAL "test_tools" OR name STREQUAL "test_context"
      OR name STREQUAL "test_settings" OR name STREQUAL "test_trajectory"
      OR name STREQUAL "test_background" OR name STREQUAL "test_usage"
      OR name STREQUAL "test_plugins" OR name STREQUAL "test_mcp"

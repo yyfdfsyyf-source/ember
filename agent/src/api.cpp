@@ -650,13 +650,22 @@ int Client::chat(std::vector<Message>& messages, ChatOptions const& opts,
 
 int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& opts,
             std::function<std::string(std::string const&, std::string const&)> executor,
-            std::function<void(StreamEvent const&)> onEvent, int maxToolLoops) {
+            std::function<void(StreamEvent const&)> onEvent, int maxToolLoops,
+            TurnLoopPolicy policy) {
   BodyCache bodyCache;
-  static constexpr int kConcludes = 3;  // concluding nudges after the budget is out
   int loop = 0;
-  int concludes = 0;
-  // Non-fatal process notices (dup calls, retries, auto-conclude) are status
-  // lines, not errors: only real failures should ever show in red.
+  int lengthStreak = 0;
+  int emptyStreak = 0;
+  int consecutiveCompacts = 0;
+  int toolRoundsSinceCompact = 0;
+  int allRepeatedRounds = 0;
+  bool lastStep = false;
+  bool lastStepAnnounced = false;
+  std::string lastFinishReason;
+  std::unordered_map<std::string, int> callStreak;
+
+  // Non-fatal process notices are status lines, not errors: only real failures
+  // should ever show in red.
   auto note = [&](std::string const& text) {
     StreamEvent ev;
     ev.kind = StreamKind::ToolResult;
@@ -664,20 +673,48 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
     ev.toolResult = text;
     if (onEvent) onEvent(ev);
   };
+  auto wrappedOnEvent = [&](StreamEvent const& ev) {
+    if (ev.kind == StreamKind::Done) lastFinishReason = ev.finishReason;
+    if (onEvent) onEvent(ev);
+  };
+
   for (; ; loop++) {
-    if (maxToolLoops > 0) {
-      if (loop >= maxToolLoops) {
-        if (concludes >= kConcludes) break;
-        concludes++;
-        messages.push_back({"user",
-                            "工具调用次数已达上限。请立即停止调用任何工具,直接给出最终回答;"
-                            "若确实还差关键信息,在回答末尾用一句\"补充:\"说明缺什么、下一步怎么做。"});
-        note("工具循环上限 " + std::to_string(maxToolLoops) + " 已到,自动收尾 (" +
-             std::to_string(concludes) + "/" + std::to_string(kConcludes) + "):要求模型直接作答");
+    if (maxToolLoops > 0 && loop >= maxToolLoops && !lastStepAnnounced) {
+      // One explicit final step (OpenCode's lastStep): tools are disabled, the
+      // model reports state and what is left. No repeated nagging prompts.
+      lastStepAnnounced = true;
+      lastStep = true;
+      messages.push_back({"user",
+                          "This is your last step: tools will not run. Reply with what you did, "
+                          "what is left, and what to do next."});
+      bodyCache.invalidate();
+      note("tool loop limit " + std::to_string(maxToolLoops) + " reached: final answer step");
+    } else if (maxToolLoops > 0 && loop >= maxToolLoops + 2) {
+      break;
+    }
+
+    // In-turn compaction with a rapid-refill breaker (ZCode/OpenCode): a long
+    // turn no longer overflows mid-way, and a model that immediately refills
+    // the window cannot trap us in compaction -> overflow -> compaction.
+    if (policy.compactBudgetTokens > 0 &&
+        estimateMessagesTokens(messages) > policy.compactBudgetTokens) {
+      bool breaker = consecutiveCompacts >= policy.rapidRefillMax &&
+                     toolRoundsSinceCompact < policy.rapidRefillToolTurns;
+      if (breaker) {
+        note("compaction breaker: skipping in-turn compaction after " +
+             std::to_string(consecutiveCompacts) + " consecutive compactions");
+      } else {
+        bool did = compactConversation(client, messages, opts, policy.compactBudgetTokens, note);
+        consecutiveCompacts++;
+        toolRoundsSinceCompact = 0;
+        if (did) bodyCache.invalidate();
       }
     }
+
     if (opts.prune && pruneBeforeSend(messages, true)) bodyCache.invalidate();
-    int rc = client.chat(messages, opts, onEvent, &bodyCache);
+    lastFinishReason.clear();
+    size_t beforeChat = messages.size();
+    int rc = client.chat(messages, opts, wrappedOnEvent, &bodyCache);
     if (rc != 0 && isTransientChatError(rc)) {
       // Transient API/network failure: back off and retry a few times before
       // giving up on the whole turn.
@@ -687,22 +724,70 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
         std::this_thread::sleep_for(std::chrono::milliseconds(kChatRetry.delayMs(attempts)));
         note("网络/服务瞬时故障(rc " + std::to_string(rc) + "),重试 (" +
              std::to_string(attempts) + "/" + std::to_string(kChatRetry.maxAttempts) + ")");
-        rc = client.chat(messages, opts, onEvent, &bodyCache);
+        lastFinishReason.clear();
+        rc = client.chat(messages, opts, wrappedOnEvent, &bodyCache);
       }
     }
     if (rc != 0) return rc;
-    if (messages.empty() || messages.back().role != "assistant" || messages.back().toolCalls.empty()) {
-      return 0;  // final answer received
+
+    bool gotAssistant = messages.size() > beforeChat && messages.back().role == "assistant";
+    if (!gotAssistant || messages.back().toolCalls.empty()) {
+      // Output-limit / empty-response recovery, each with a hard streak cap so
+      // a stuck provider never loops forever (OpenCode's outcome model).
+      // An empty assistant reply is not appended by Client::chat, so treat the
+      // absence of a new assistant message as an empty response too.
+      std::string text = gotAssistant ? messages.back().content : std::string();
+      bool blank = text.find_first_not_of(" \t\r\n") == std::string::npos;
+      if (lastFinishReason == "length" && lengthStreak < policy.maxLengthContinuations) {
+        lengthStreak++;
+        emptyStreak = 0;
+        messages.push_back({"user",
+                            "Your last response hit the output token limit. Do not apologize or "
+                            "repeat yourself. Break the remaining work into smaller pieces and continue."});
+        bodyCache.invalidate();
+        note("response hit output token limit, continuing (" +
+             std::to_string(lengthStreak) + "/" + std::to_string(policy.maxLengthContinuations) + ")");
+        continue;
+      }
+      if (blank && emptyStreak < policy.maxEmptyContinuations) {
+        emptyStreak++;
+        lengthStreak = 0;
+        messages.push_back({"user", "Your previous response had no visible output. Continue and "
+                                    "produce a visible response."});
+        bodyCache.invalidate();
+        note("empty response, continuing (" + std::to_string(emptyStreak) + "/" +
+             std::to_string(policy.maxEmptyContinuations) + ")");
+        continue;
+      }
+      return 0;  // final answer received (or partial accepted after recovery cap)
     }
-    Message& last = messages.back();
+    lengthStreak = 0;
+    emptyStreak = 0;
+
+    // Copy before executing: appending tool results may reallocate `messages`.
+    std::vector<ToolCall> calls = messages.back().toolCalls;
     std::unordered_map<std::string, std::string> seenCalls;
-    for (auto const& tc : last.toolCalls) {
+    std::unordered_map<std::string, int> prevStreak = callStreak;
+    callStreak.clear();
+    int suppressed = 0;
+    for (auto const& tc : calls) {
       std::string result;
       std::string callKey = tc.name;
       callKey += '\x01';
       callKey += tc.arguments;
       auto seen = seenCalls.find(callKey);
-      if (seen != seenCalls.end()) {
+      int streak = prevStreak[callKey] + 1;
+      callStreak[callKey] = streak;
+      if (lastStep) {
+        result = "{\"error\":\"tool budget exhausted; tools are disabled on the last step\"}";
+      } else if (streak >= policy.maxRepeatedCallStreak) {
+        // Cross-round repeat guard (ZCode): re-running the identical command
+        // for the third round in a row is a loop, not progress.
+        result = "{\"error\":\"identical tool call repeated in " + std::to_string(streak) +
+                 " consecutive rounds; not re-executed. Change the command or finish with what you have.\"}";
+        suppressed++;
+        note("repeated tool call suppressed: " + tc.name + " (" + std::to_string(streak) + " rounds)");
+      } else if (seen != seenCalls.end()) {
         // The model repeated the exact same tool call within this batch: reuse
         // the previous outcome and tell it, so it stops burning loop budget.
         result = seen->second;
@@ -770,6 +855,19 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
           messages.push_back(std::move(im));
         }
       }
+    }
+    if (suppressed > 0 && suppressed == (int)calls.size()) {
+      allRepeatedRounds++;
+      if (allRepeatedRounds >= 2) {
+        emitError(onEvent, "repeated tool call loop");
+        return -2;
+      }
+    } else {
+      allRepeatedRounds = 0;
+    }
+    if (!lastStep) {
+      toolRoundsSinceCompact++;
+      if (toolRoundsSinceCompact >= policy.rapidRefillToolTurns) consecutiveCompacts = 0;
     }
   }
   emitError(onEvent, "tool loop limit reached");

@@ -465,6 +465,53 @@ std::string toolGitCommit(std::string const& argsJson) {
   return r;
 }
 
+// Keeps the head and the tail of a long command output: test summaries and
+// error lines usually sit at the end, while only keeping the head loses them.
+// Always drains the pipe so the child never blocks on a full pipe buffer.
+struct OutputWindow {
+  size_t cap = 0;
+  size_t total = 0;
+  std::string data;  // full output until `cap` is exceeded
+  std::string head;  // frozen once truncated
+  std::string tail;  // rolling last (cap - cap/3) once truncated
+  bool truncated = false;
+
+  explicit OutputWindow(size_t c) : cap(c) {}
+
+  void feed(char const* p, size_t n) {
+    total += n;
+    if (!truncated) {
+      if (cap == 0 || total <= cap) {
+        data.append(p, n);
+        return;
+      }
+      size_t headCap = cap / 3;
+      if (data.size() > headCap) data.resize(headCap);
+      head = std::move(data);
+      size_t need = headCap - head.size();
+      if (need > 0) {
+        size_t take = std::min(n, need);
+        head.append(p, take);
+        p += take;
+        n -= take;
+      }
+      truncated = true;
+    }
+    size_t tailCap = cap - cap / 3;
+    std::string chunk(p, n);
+    if (chunk.size() >= tailCap) tail = chunk.substr(chunk.size() - tailCap);
+    else {
+      tail += chunk;
+      if (tail.size() > tailCap) tail.erase(0, tail.size() - tailCap);
+    }
+  }
+
+  std::string result() const {
+    if (!truncated) return data;
+    return head + "\n...[truncated " + std::to_string(total - cap) + " bytes]\n" + tail;
+  }
+};
+
 #ifdef _WIN32
 CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
                                unsigned timeoutMs) {
@@ -503,46 +550,26 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
   }
   CloseHandle(pi.hThread);
 
-  bool truncated = cap == 0;
+  OutputWindow win(cap);
   ULONGLONG start = GetTickCount64();
   for (;;) {
     DWORD avail = 0;
     if (PeekNamedPipe(rPipe, NULL, 0, NULL, &avail, NULL) && avail > 0) {
       char tmp[4096];
-      // After the cap is reached we keep draining the pipe and drop what we
-      // read: stopping early leaves the child blocked on a full pipe buffer,
-      // and we would report a timeout for a command that was only waiting
-      // for us to catch up.
-      DWORD room = sizeof(tmp);
-      if (!truncated) {
-        size_t left = cap > res.out.size() ? cap - res.out.size() : 0;
-        if (left < room) room = (DWORD)left;
-      }
-      DWORD want = avail < room ? avail : room;
+      DWORD want = avail < sizeof(tmp) ? avail : sizeof(tmp);
       DWORD got = 0;
-      if (ReadFile(rPipe, tmp, want, &got, NULL) && got > 0 && !truncated) {
-        res.out.append(tmp, got);
-        if (res.out.size() >= cap) truncated = true;
-      }
+      if (ReadFile(rPipe, tmp, want, &got, NULL) && got > 0) win.feed(tmp, got);
     }
     DWORD w = WaitForSingleObject(pi.hProcess, 30);
     if (w == WAIT_OBJECT_0) {
       for (;;) {  // drain anything left after exit
         DWORD a = 0;
-        if (!PeekNamedPipe(rPipe, NULL, 0, NULL, &a, NULL) || a == 0 ||
-            truncated)
-          break;
+        if (!PeekNamedPipe(rPipe, NULL, 0, NULL, &a, NULL) || a == 0) break;
         char tmp[4096];
-        DWORD want = (DWORD)(cap - res.out.size());
-        if (want > sizeof(tmp)) want = sizeof(tmp);
-        if (want > a) want = a;
+        DWORD want = a < sizeof(tmp) ? a : sizeof(tmp);
         DWORD got = 0;
         if (!ReadFile(rPipe, tmp, want, &got, NULL) || got == 0) break;
-        res.out.append(tmp, got);
-        if (res.out.size() >= cap) {
-          truncated = true;
-          break;
-        }
+        win.feed(tmp, got);
       }
       DWORD code = 0;
       GetExitCodeProcess(pi.hProcess, &code);
@@ -559,8 +586,7 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
   }
   CloseHandle(rPipe);
   CloseHandle(pi.hProcess);
-  if (truncated) res.out += "\n...[truncated]";
-  res.out += res.timedOut ? "\n...[timed out]" : "";
+  res.out = win.result() + (res.timedOut ? "\n...[timed out]" : "");
   return res;
 }
 #else
@@ -587,9 +613,8 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
   close(fds[1]);
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-  std::string out;
+  OutputWindow win(cap);
   char buf[4096];
-  bool truncated = false;
   for (;;) {
     auto leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                       deadline - std::chrono::steady_clock::now()).count();
@@ -615,15 +640,9 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
       break;
     }
     if (n == 0) break;  // EOF: the command finished
-    if (!truncated) {
-      out.append(buf, (size_t)n);
-      if (out.size() > cap) {
-        out.resize(cap);
-        truncated = true;
-      }
-    }
-    // Once truncated we keep reading and drop the bytes: stopping early would
-    // leave the child blocked on a full pipe, and the waitpid below would hang.
+    win.feed(buf, (size_t)n);
+    // Always keep draining: stopping early would leave the child blocked on a
+    // full pipe, and the waitpid below would hang.
   }
   close(fds[0]);
 
@@ -633,8 +652,7 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
   }
   // wait() 状态的高字节才是退出码，不拆的话 `exit 3` 会读成 768。
   res.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  if (truncated) res.out = out + "\n...[truncated]";
-  else res.out = out + (res.timedOut ? "\n...[timed out]" : "");
+  res.out = win.result() + (res.timedOut ? "\n...[timed out]" : "");
   return res;
 }
 #endif

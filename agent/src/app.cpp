@@ -2,6 +2,7 @@
 #include "agent/background.hpp"
 #include "agent/http.hpp"
 #include "agent/mode.hpp"
+#include "agent/prompts.hpp"
 #include "agent/session.hpp"
 #include "agent/usage.hpp"
 #include "agent/version.hpp"
@@ -10,18 +11,14 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
-#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <mutex>
 #include <sstream>
-#include <thread>
 
 namespace agent {
 
@@ -48,139 +45,22 @@ Theme g_theme;
 // ---- headless NDJSON (--serve) --------------------------------------------
 // One JSON document per line on stdout; the desktop frontend and scripts read
 // this stream, so nothing else may be written to stdout while serve mode runs.
-// Producers (serve loop and worker threads calling setStatus()) enqueue lines
-// into a bounded queue drained by a single writer thread. When the frontend
-// stops reading, the queue fills and producers block (backpressure) instead of
-// buffering without bound; shutdown releases them so the process can exit.
-namespace {
+// setStatus() can fire from the worker thread, so the whole line is emitted
+// under one lock: a torn JSON line would be dropped by the frontend parser.
+std::mutex g_serveOutMu;
 
-constexpr size_t kServeOutMaxBytes = 4 * 1024 * 1024;  // queued-output cap
-
-struct ServeOutQueue {
-  std::mutex mu;
-  std::condition_variable cv;       // writer: data or stopping
-  std::condition_variable spaceCv;  // producers: room available or stopping
-  std::deque<std::string> lines;
-  size_t bytes = 0;
-  bool running = false;
-  bool stopping = false;
-  bool closed = false;  // serve mode has stopped: drop late events
-};
-
-ServeOutQueue g_serveOut;
-std::thread g_serveWriter;
-
-// Request correlation context for the serve loop thread.
-thread_local bool g_serveReqActive = false;
-thread_local mini::Value g_serveReq;
-
-void writeServeLine(std::string const& line) {
+void serveEmit(mini::Value const& v) {
+  std::string line = mini::dump(v);
+  std::lock_guard lk(g_serveOutMu);
   std::fwrite(line.data(), 1, line.size(), stdout);
   std::fputc('\n', stdout);
   std::fflush(stdout);
 }
 
-void serveWriterLoop() {
-  for (;;) {
-    std::string line;
-    {
-      std::unique_lock lk(g_serveOut.mu);
-      g_serveOut.cv.wait(lk, [] {
-        return g_serveOut.stopping || !g_serveOut.lines.empty();
-      });
-      if (g_serveOut.stopping) {
-        // Shutting down: drop anything still queued so shutdown never waits
-        // on a stalled frontend.
-        g_serveOut.lines.clear();
-        g_serveOut.bytes = 0;
-        g_serveOut.spaceCv.notify_all();
-        return;
-      }
-      line = std::move(g_serveOut.lines.front());
-      g_serveOut.lines.pop_front();
-      size_t const sz = line.size() + 1;
-      g_serveOut.bytes = g_serveOut.bytes > sz ? g_serveOut.bytes - sz : 0;
-      g_serveOut.spaceCv.notify_one();
-    }
-    writeServeLine(line);
-  }
-}
-
-}  // namespace
-
-void serveOutStart() {
-  std::lock_guard lk(g_serveOut.mu);
-  if (g_serveOut.running) return;
-  g_serveOut.lines.clear();
-  g_serveOut.bytes = 0;
-  g_serveOut.stopping = false;
-  g_serveOut.closed = false;
-  g_serveOut.running = true;
-  g_serveWriter = std::thread(serveWriterLoop);
-}
-
-void serveOutStop() {
-  std::thread writer;
-  {
-    std::lock_guard lk(g_serveOut.mu);
-    if (!g_serveOut.running) return;
-    g_serveOut.stopping = true;
-    g_serveOut.cv.notify_all();
-    g_serveOut.spaceCv.notify_all();
-    writer = std::move(g_serveWriter);
-  }
-  if (writer.joinable()) writer.join();  // writer never touches App state
-  std::lock_guard lk(g_serveOut.mu);
-  g_serveOut.running = false;
-  g_serveOut.stopping = false;
-  g_serveOut.closed = true;
-  g_serveOut.lines.clear();
-  g_serveOut.bytes = 0;
-}
-
-void serveEmit(mini::Value const& v) {
-  std::string line = mini::dump(v);
-  {
-    std::unique_lock lk(g_serveOut.mu);
-    if (g_serveOut.closed) return;  // serve mode is shutting down
-    if (g_serveOut.running) {
-      // Backpressure: wait for room, but wake up on shutdown so producers can
-      // never deadlock behind a stalled frontend.
-      while (!g_serveOut.stopping && g_serveOut.bytes >= kServeOutMaxBytes)
-        g_serveOut.spaceCv.wait_for(lk, std::chrono::milliseconds(50));
-      if (!g_serveOut.stopping) {
-        g_serveOut.bytes += line.size() + 1;
-        g_serveOut.lines.push_back(std::move(line));
-        g_serveOut.cv.notify_one();
-        return;
-      }
-      return;  // stopping: drop late events
-    }
-    // Direct write when the writer thread is not active (unit tests, early
-    // startup before runServe()).
-    writeServeLine(line);
-  }
-}
-
 mini::Value serveEvent(char const* type) {
   mini::Value o = mini::Value::makeObject();
   o.set("type", mini::Value::makeString(type));
-  if (g_serveReqActive) o.set("req", g_serveReq);
   return o;
-}
-
-void serveBeginRequest(mini::Value const& cmd) {
-  if (auto const* r = cmd.get("req")) {
-    g_serveReq = *r;
-    g_serveReqActive = true;
-  } else {
-    g_serveReqActive = false;
-  }
-}
-
-void serveEndRequest() {
-  g_serveReqActive = false;
-  g_serveReq = mini::Value{};
 }
 namespace {
 
@@ -897,7 +777,6 @@ std::string loadRulesText(std::string const& path) {
 App::~App() {
   busy_ = false;
   if (worker_.joinable()) worker_.join();
-  serveOutStop();  // no-op outside serve mode / after runServe() stopped it
 }
 
 bool App::init(AppConfig const& cfg) {
@@ -2250,15 +2129,29 @@ void App::startTurn(std::string const& userText) {
   opts.stream = true;
   opts.jsonMode = cfg_.jsonMode;
   {
-    std::string sys = cfg_.systemPrompt;
-    std::string rules = loadRulesText(cfg_.rulesPath);
-    if (!rules.empty()) sys += "\n\n" + rules;
-    std::string skills = pluginSkillsText(plugins_);
-    if (!skills.empty()) sys += "\n\n" + skills;
-    std::string mi = modeInstructions(modeFromString(cfg_.mode));
-    if (!mi.empty()) sys += "\n\n" + mi;
-    sys += workspaceNote();
-    opts.systemPrompt = std::move(sys);
+    // Snapshot the composed system prompt for the session (ZCode's prompt
+    // snapshot): identical bytes on every turn keep the provider prefix cache
+    // warm, and a mid-session change only rebuilds when an input actually
+    // affecting composition changes.
+    std::string sig = cfg_.promptProfile + "\x01" + cfg_.systemPrompt + "\x01" +
+                      cfg_.rulesPath + "\x01" + cfg_.mode + "\x01" +
+                      std::to_string(cfg_.activeWorkspace) + "\x01" +
+                      std::to_string(plugins_.size());
+    if (sig != pinnedSysSignature_) {
+      std::string sys = cfg_.systemPrompt.empty()
+                            ? composeEmberSystemPrompt(cfg_.promptProfile)
+                            : cfg_.systemPrompt;
+      std::string rules = loadRulesText(cfg_.rulesPath);
+      if (!rules.empty()) sys += "\n\n" + rules;
+      std::string skills = pluginSkillsText(plugins_);
+      if (!skills.empty()) sys += "\n\n" + skills;
+      std::string mi = modeInstructions(modeFromString(cfg_.mode));
+      if (!mi.empty()) sys += "\n\n" + mi;
+      sys += workspaceNote();
+      pinnedSysPrompt_ = std::move(sys);
+      pinnedSysSignature_ = std::move(sig);
+    }
+    opts.systemPrompt = pinnedSysPrompt_;
   }
   opts.toolResultCap = cfg_.toolResultCap;
   opts.prune = cfg_.pruneBeforeSend;
@@ -2287,12 +2180,14 @@ void App::startTurn(std::string const& userText) {
           snapshot.push_back(std::move(m));
         }
       }
+      TurnLoopPolicy loopPolicy;
+      loopPolicy.compactBudgetTokens = cfg_.budgetTokens;
       rc = runTurn(
           client_, snapshot, opts,
           [this](std::string const& name, std::string const& argsJson) {
             return execTool(name, argsJson);
           },
-          [this](StreamEvent const& ev) { pushEvent(ev); });
+          [this](StreamEvent const& ev) { pushEvent(ev); }, 0, loopPolicy);
 
       // Compact even when the turn failed (e.g. tool-loop limit): skipping it
       // on rc != 0 let the history grow unbounded across failed turns.
@@ -2300,7 +2195,7 @@ void App::startTurn(std::string const& userText) {
         ChatOptions copts;
         copts.model = cfg_.model;
         copts.stream = false;
-        copts.systemPrompt = cfg_.systemPrompt + workspaceNote();
+        copts.systemPrompt = pinnedSysPrompt_;
         copts.toolResultCap = cfg_.toolResultCap;
         copts.prune = cfg_.pruneBeforeSend;
         compactConversation(client_, snapshot, copts, cfg_.budgetTokens,
