@@ -818,6 +818,23 @@ std::string toolRecall(std::string const& argsJson) {
   return mini::dump(res);
 }
 
+std::string toolFinish(std::string const& argsJson) {
+  mini::Value a;
+  mini::tryParse(argsJson, a);
+  std::string status = "done";
+  if (a.type == mini::Value::Object) {
+    if (mini::Value const* p = a.get("status");
+        p && p->type == mini::Value::String && !p->s.empty())
+      status = p->s;
+    if (status != "done" && status != "blocked") status = "done";
+  }
+  mini::Value res = mini::Value::makeObject();
+  res.set("ok", mini::Value::makeBool(true));
+  res.set("finished", mini::Value::makeBool(true));
+  res.set("status", mini::Value::makeString(status));
+  return mini::dump(res);
+}
+
 std::string toolFileRead(std::string const& argsJson) {
   mini::Value args;
   if (!mini::tryParse(argsJson, args)) return "{\"error\":\"arguments must be a JSON object\"}";
@@ -1130,7 +1147,7 @@ std::string toolWebFetch(std::string const& argsJson) {
   req.timeoutSec = 30;
   std::string body;
   int status = httpRequest(req, [&](char const* p, size_t n) { body.append(p, n); });
-  if (status < 0) return "{\"error\":\"network error fetching url\"}";
+  if (status <= 0) return "{\"error\":\"network error fetching url\"}";
 
   std::string content = std::move(body);
   bool raw = args.has("raw") ? args.get("raw")->asBool(false) : false;
@@ -2840,6 +2857,19 @@ void registerBuiltinTools(ToolRegistry& reg) {
                           "mistake.",
            .parameters = mini::Value::makeObject(),
            .run = toolRecall});
+
+  mini::Value fin = objSchema(([] {
+    mini::Value p = mini::Value::makeObject();
+    p.set("summary", strProp("Short final answer for the user."));
+    p.set("status", strProp("\"done\" or \"blocked\" (default \"done\")."));
+    return p;
+  })(), {});
+  reg.add({.name = "finish",
+           .description = "End the current turn and deliver the final answer. Call this only "
+                          "when the requested work is complete or genuinely blocked; "
+                          "otherwise keep using tools.",
+           .parameters = fin,
+           .run = toolFinish});
 
   mini::Value bgs = objSchema(([] {
     mini::Value p = mini::Value::makeObject();

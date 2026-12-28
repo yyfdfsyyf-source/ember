@@ -385,6 +385,19 @@ int main() {
     CHECK(reg.find("conc") != nullptr);
   }
 
+  // finish tool: explicit end marker with optional status.
+  {
+    agent::ToolRegistry reg;
+    agent::registerBuiltinTools(reg);
+    CHECK(reg.find("finish") != nullptr);
+    std::string done = agent::toolFinish("{\"summary\":\"done\"}");
+    CHECK(done.find("\"finished\":true") != std::string::npos);
+    CHECK(done.find("\"status\":\"done\"") != std::string::npos);
+    std::string blocked = agent::toolFinish("{\"status\":\"blocked\",\"summary\":\"x\"}");
+    CHECK(blocked.find("\"status\":\"blocked\"") != std::string::npos);
+    CHECK(blocked.find("\"ok\":true") != std::string::npos);
+  }
+
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

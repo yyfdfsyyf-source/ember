@@ -239,6 +239,43 @@ int main() {
     CHECK(msgs[2].content.find("SUMMARY OF OLD WORK") != std::string::npos);
   }
 
+  // F. text-only reply never ends the turn; the finish tool does.
+  {
+    Fixture f({sseText("I think I am done", "stop"),
+               sseTool("finish", "{\"summary\":\"ALL DONE\",\"status\":\"done\"}")});
+    std::vector<agent::Message> msgs{{"user", "do the work"}};
+    std::vector<agent::StreamEvent> evs;
+    int execs = 0;
+    int rc = agent::runTurn(
+        f.client, msgs, opts,
+        [&](std::string const& name, std::string const&) {
+          execs++;
+          CHECK(name == "finish");
+          return "{\"ok\":true,\"finished\":true,\"status\":\"done\"}";
+        },
+        [&](agent::StreamEvent const& e) { evs.push_back(e); });
+    CHECK(rc == 0);
+    CHECK(g_served == 2);
+    CHECK(execs == 1);
+    CHECK(notes(evs) == 1);
+    CHECK(msgs.back().role == "assistant");
+    CHECK(msgs.back().content == "ALL DONE");
+  }
+
+  // G. hard cap on text-only continuations so a stuck provider still terminates.
+  {
+    Fixture f({sseText("text 1", "stop"), sseText("text 2", "stop"),
+               sseText("text 3", "stop")});
+    std::vector<agent::Message> msgs{{"user", "do the work"}};
+    std::vector<agent::StreamEvent> evs;
+    int rc = agent::runTurn(f.client, msgs, opts, nullptr,
+                            [&](agent::StreamEvent const& e) { evs.push_back(e); });
+    CHECK(rc == 0);
+    CHECK(g_served == 3);
+    CHECK(notes(evs) == 2);
+    CHECK(msgs.back().content == "text 3");
+  }
+
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

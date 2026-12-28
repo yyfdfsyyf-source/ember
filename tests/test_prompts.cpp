@@ -42,6 +42,9 @@ int main() {
   CHECK(inter.find("treat hook output as user feedback") == std::string::npos);
   CHECK(inter.find("in parallel") == std::string::npos);
   CHECK(unatt.find("your next response must make a tool call") != std::string::npos);
+  CHECK(inter.find("finish tool") != std::string::npos);
+  CHECK(unatt.find("Call finish") != std::string::npos);
+  CHECK(mini.find("calling finish") != std::string::npos);
 
   // No evaluation/budget/process-nagging vocabulary, and no tool schemas.
   for (auto const& p : {inter, unatt, mini}) {

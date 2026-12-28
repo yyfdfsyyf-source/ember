@@ -656,6 +656,7 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
   int loop = 0;
   int lengthStreak = 0;
   int emptyStreak = 0;
+  int textOnlyStreak = 0;
   int consecutiveCompacts = 0;
   int toolRoundsSinceCompact = 0;
   int allRepeatedRounds = 0;
@@ -759,10 +760,28 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
              std::to_string(policy.maxEmptyContinuations) + ")");
         continue;
       }
+      // A text-only reply is not an ending: the turn ends only through the
+      // finish tool. Nudge with a hard cap so a provider that never calls
+      // tools still terminates instead of looping forever.
+      if (policy.requireFinishTool && !lastStep && !blank &&
+          lastFinishReason != "length" &&
+          textOnlyStreak < policy.maxTextOnlyContinuations) {
+        textOnlyStreak++;
+        messages.push_back({"user",
+                            "A text-only reply does not end the turn. Call the finish tool "
+                            "with a short summary when the work is complete, or keep using "
+                            "tools to finish the remaining work."});
+        bodyCache.invalidate();
+        note("text-only reply, finish tool required (" +
+             std::to_string(textOnlyStreak) + "/" +
+             std::to_string(policy.maxTextOnlyContinuations) + ")");
+        continue;
+      }
       return 0;  // final answer received (or partial accepted after recovery cap)
     }
     lengthStreak = 0;
     emptyStreak = 0;
+    textOnlyStreak = 0;
 
     // Copy before executing: appending tool results may reallocate `messages`.
     std::vector<ToolCall> calls = messages.back().toolCalls;
@@ -771,6 +790,30 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
     callStreak.clear();
     int suppressed = 0;
     for (auto const& tc : calls) {
+      // Explicit ending tool: execute it, record the result and stop the turn
+      // immediately. A text-only message never ends an autonomous turn.
+      if (tc.name == "finish") {
+        std::string result = executor
+                                 ? executor(tc.name, tc.arguments)
+                                 : "{\"ok\":true,\"finished\":true,\"status\":\"done\"}";
+        Message tm;
+        tm.role = "tool";
+        tm.toolCallId = tc.id;
+        tm.content = result;
+        StreamEvent ev;
+        ev.kind = StreamKind::ToolResult;
+        ev.toolName = tc.name;
+        ev.toolResult = result;
+        if (onEvent) onEvent(ev);
+        messages.push_back(std::move(tm));
+        mini::Value fv;
+        if (mini::tryParse(tc.arguments, fv) && fv.type == mini::Value::Object) {
+          if (mini::Value const* p = fv.get("summary");
+              p && p->type == mini::Value::String && !p->s.empty())
+            messages.push_back({"assistant", p->s});
+        }
+        return 0;
+      }
       std::string result;
       std::string callKey = tc.name;
       callKey += '\x01';

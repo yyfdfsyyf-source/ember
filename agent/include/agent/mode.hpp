@@ -40,7 +40,8 @@ inline std::vector<std::string> modeExtraTools(Mode m) {
 // minimal restricts; everything else accepts the full registry.
 inline bool modeAllowsTool(Mode m, std::string const& tool) {
   if (m == Mode::Minimal)
-    return tool == "shell_exec" || tool == "edit" || tool == "ask_user";
+    return tool == "shell_exec" || tool == "edit" || tool == "ask_user" ||
+           tool == "finish";
   return true;
 }
 
@@ -48,10 +49,10 @@ inline bool modeAllowsTool(Mode m, std::string const& tool) {
 inline std::string modeInstructions(Mode m) {
   switch (m) {
     case Mode::Minimal:
-      return "MODE: minimal. You have only shell_exec, edit and ask_user - no web, no "
+      return "MODE: minimal. You have shell_exec, edit, ask_user and finish - no web, no "
              "browser, no subagents, no background or RAG tools. Keep work direct and "
              "small-step; prefer edit for file changes and shell for builds/tests/git. "
-             "Ask the user (ask_user) before anything destructive.";
+             "Ask the user (ask_user) before anything destructive; call finish to end the turn.";
     case Mode::Ptc:
       return "MODE: ptc (programmatic tool calling). Whenever a task needs several tool "
              "calls, write ONE run_code program (a JSON object with a \"steps\" array) that "

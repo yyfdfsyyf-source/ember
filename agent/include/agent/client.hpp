@@ -73,6 +73,8 @@ struct TurnLoopPolicy {
   int maxRepeatedCallStreak = 3;   // same tool call 3 rounds in a row -> stop re-executing
   int rapidRefillToolTurns = 3;    // min tool rounds after compaction before another is allowed
   int rapidRefillMax = 3;          // consecutive compacts before the breaker trips
+  bool requireFinishTool = true;   // text-only replies are nudged to call finish
+  int maxTextOnlyContinuations = 2; // 3 text-only replies -> accept partial
 };
 
 // One full agent turn: chat -> execute tool calls via `executor` -> repeat

@@ -128,6 +128,7 @@ std::string toolShellExec(std::string const& argsJson);
 std::string toolVerify(std::string const& argsJson);
 std::string toolRemember(std::string const& argsJson);
 std::string toolRecall(std::string const& argsJson);
+std::string toolFinish(std::string const& argsJson);
 std::string toolFileRead(std::string const& argsJson);
 std::string toolFileWrite(std::string const& argsJson);
 std::string toolFileList(std::string const& argsJson);

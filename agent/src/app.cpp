@@ -2019,7 +2019,7 @@ void App::runPluginCommand(std::string const& rest) {
 }
 
 std::vector<std::string> App::makeToolSubset() const {
-  static const char* kMinimal[] = {"shell_exec", "edit", "ask_user"};
+  static const char* kMinimal[] = {"shell_exec", "edit", "ask_user", "finish"};
   Mode m = modeFromString(cfg_.mode);
   if (m == Mode::Minimal) {
     std::vector<std::string> out;
@@ -2034,7 +2034,8 @@ std::vector<std::string> App::makeToolSubset() const {
       "file_read",           "file_write",      "edit",
       "patch",               "file_list",       "grep",
       "glob",                "ask_user",        "verify",
-      "remember",            "recall",          "todowrite",
+      "remember",            "recall",          "finish",
+      "todowrite",
       "subagent",            "subagent_parallel",
       "background_start",    "background_status", "background_kill",
       "background_list",     "desktop_windows",   "desktop_tree",

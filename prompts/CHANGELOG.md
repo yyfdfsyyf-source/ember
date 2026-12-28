@@ -3,6 +3,12 @@
 评测条件：讯飞 spark-x2.6-4b，thinking=disabled（`thinking:{"type":"disabled"}`），
 1M 上下文预算 786432，tool_result_cap 12000，mode=bench（无 ask_user/remember 等工具）。
 
+## v0.11.5 (2026-12-28) — 显式结束工具 finish
+
+- 新增内置 `finish` 工具（参数 `summary`、`status=done|blocked`），在 `registerBuiltinTools` 注册并加入 `standard`/`minimal` 工具子集与 `modeAllowsTool`。
+- `runTurn` 语义：调用 `finish` 即执行、记录结果并以 `summary` 结束回合；纯文本回复不再终止无人值守回合，引擎注入一次带上限的提醒要求调用 `finish` 或继续用工具（连续 3 次纯文本兜底接受，`TurnLoopPolicy.requireFinishTool` / `maxTextOnlyContinuations` 可配）。
+- 提示词三档同步写明「调用 finish 结束」；`test_loop`、`test_tools`、`test_prompts` 新增回归断言。
+
 ## v0.11.4 (2026-12-28) — 提示词缺陷修复
 
 - `ember_static.md`：消除 hook output 归类矛盾（既称 harness 指令又称 user feedback），与拒绝策略条款合并；把 `run independent tool calls in parallel` 改为 `group independent tool calls in one response`，与 0.11.x 顺序执行工具一致。
