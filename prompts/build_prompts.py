@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""从 prompts/ember_*.md 生成 Ember 0.11.2 内置系统提示词源码。
+"""从 prompts/ember_*.md 生成 Ember 内置系统提示词源码。
 
 结构按 FrontierHarness v1.1 前列 harness 的共识组织：
   静态前缀 (static) + 条件片段 (coding) + 模式片段 (interactive | unattended)
   极简档 (minimal) 独立成文，不共享静态规则。
-工具 schema 不进正文；循环恢复由 0.11.2 引擎负责，提示词不重复。
+工具 schema 不进正文；循环恢复由引擎负责，提示词不重复。
 
-用法: python3 /workspace/prompts/build_prompts.py
+用法: python3 prompts/build_prompts.py
+可用 EMBER_AGENT_SRC 指定目标 agent 目录；默认探测仓库内 agent/。
 """
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = "/workspace/ember-src-upgrade/agent"
+ROOT = os.path.dirname(HERE)
+_CANDIDATES = [
+    os.environ.get("EMBER_AGENT_SRC", ""),
+    os.path.join(ROOT, "agent"),
+    "/workspace/ember-src-upgrade/agent",
+]
+SRC = next((p for p in _CANDIDATES if p and os.path.isdir(p)), _CANDIDATES[1])
 FRAGMENTS = ["static", "coding", "interactive", "unattended", "minimal"]
 
 

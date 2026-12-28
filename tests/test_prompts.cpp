@@ -37,6 +37,11 @@ int main() {
   CHECK(mini.find("# Harness") == std::string::npos);
   CHECK(inter.find("<system-reminder>") != std::string::npos);
   CHECK(inter.find("git reset --hard") != std::string::npos);
+  // Harness rules must not contradict themselves or promise engine features
+  // that are not implemented (0.11.x executes tool batches sequentially).
+  CHECK(inter.find("treat hook output as user feedback") == std::string::npos);
+  CHECK(inter.find("in parallel") == std::string::npos);
+  CHECK(unatt.find("your next response must make a tool call") != std::string::npos);
 
   // No evaluation/budget/process-nagging vocabulary, and no tool schemas.
   for (auto const& p : {inter, unatt, mini}) {
