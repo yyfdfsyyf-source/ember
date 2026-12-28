@@ -32,7 +32,8 @@ int main() {
   CHECK(inter.find("# Unattended work") == std::string::npos);
   CHECK(unatt.find("# Unattended work") != std::string::npos);
   CHECK(unatt.find("# Working together") == std::string::npos);
-  CHECK(unatt.find("end-to-end") != std::string::npos);
+  CHECK(unatt.find("command that can fail") != std::string::npos);
+  CHECK(unatt.find("do not repeat checks that already passed") != std::string::npos);
   CHECK(mini.size() < 500);
   CHECK(mini.find("# Harness") == std::string::npos);
   CHECK(inter.find("<system-reminder>") != std::string::npos);
@@ -50,7 +51,8 @@ int main() {
   for (auto const& p : {inter, unatt, mini}) {
     for (char const* bad : {"budget", "deadline", "grader", "score", "CONVERGE",
                             "STUCK", "VERIFICATION REQUIRED", "prompt_level",
-                            "minimal/balanced/expert", "\"type\":\"function\""}) {
+                            "minimal/balanced/expert", "standard way",
+                            "threshold directions", "\"type\":\"function\""}) {
       CHECK(p.find(bad) == std::string::npos);
     }
   }
