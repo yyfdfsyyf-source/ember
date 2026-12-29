@@ -1,15 +1,15 @@
+## v0.11.7 (2026-12-29) — 回退 0.11.6 的 unattended 精简
+
+0.11.6 把 `ember_unattended.md` 从 2073 B 精简到 1190 B 后，同档（unattended）两题验证双双失败：
+- `mteb-leaderboard`：340s 提前收敛到 `Qwen/Qwen3-Embedding-8B`（应为 `GritLM/GritLM-7B`），丢失了多步交叉核验约束；0.11.5 同档 909s 通过。
+- `sqlite-db-truncate`：146,836 字符 / 22 次调用，仍超时；精简措辞并未缓解小模型自身思考链过长。
+
+因此恢复 0.11.5 已验证的 unattended 文本与测试断言，保留 `finish` 结束工具与全部引擎改进。结论：不再通过删减验收清单措辞来调性能；无人值守默认 unattended，短且可直接检查的任务由用户主动切 minimal。
+
 # Ember 系统提示词迭代记录
 
 评测条件：讯飞 spark-x2.6-4b，thinking=disabled（`thinking:{"type":"disabled"}`），
 1M 上下文预算 786432，tool_result_cap 12000，mode=bench（无 ask_user/remember 等工具）。
-
-## v0.11.6 (2026-12-29) — 精简 unattended 决策负担
-
-依据 0.11.5 分场景十题回归：unattended 在 sqlite-db-truncate 上诱发分析瘫痪（两次超时、约 12.8 万字符 / 28 次调用），minimal 两次通过（约 7.2 万字符 / 52 次调用）；而 mteb-leaderboard 依赖 unattended 的多步验收才收敛。因此保留 unattended 的核心判据，删掉高决策负担的嵌套措辞：
-
-- 保留：finish 结束判据、可失败的交付物检查、不缩水/不绕过、硬阻断才停、最终核对与临时文件清理。
-- 删改：去掉「standard way」「end-to-end」「re-read every must / threshold directions」及多层如果从句；把验证改为「一次可失败的检查，通过即不重复」，降低小模型的反复权衡与重复验证。
-- 规模：`ember_unattended.md` 2073 B → 1190 B（装配 5051 B → 4168 B）。`test_prompts.cpp` 更新断言并加入禁词回归。
 
 ## v0.11.5 (2026-12-28) — 显式结束工具 finish
 

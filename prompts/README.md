@@ -9,10 +9,10 @@
 | `ember_static.md` | **静态前缀**：身份、harness 通道规则、沟通与反废话、安全与用户工作保护 | 2064 B |
 | `ember_coding.md` | **条件片段**：编码判断（先读再改、匹配周围风格、依赖确认、最小改动、测试约定） | 807 B |
 | `ember_interactive.md` | **interactive 模式片段**（默认）：小步可审、聚焦验证、真决策才问 | 915 B |
-| `ember_unattended.md` | **unattended 模式片段**：KimiCode 式交付验收清单、阻塞与硬阻断处理、最终核对与临时文件清理 | 1190 B |
+| `ember_unattended.md` | **unattended 模式片段**：KimiCode 式交付验收清单、阻塞与硬阻断处理、最终核对与临时文件清理 | 2073 B |
 | `ember_minimal.md` | **minimal 模式**：独立短文本，不共享静态规则；强模型 + 清晰短任务 | 429 B |
 
-装配结果：`interactive` 3893 B、`unattended` 4168 B、`minimal` 429 B。工具 schema 不进正文；长度截断、空响应、跨轮重复、最后一步、压缩熔断与结束工具 `finish` 都由引擎负责，提示词不重复流程条款；无预算/截止时间/评分词汇。
+装配结果：`interactive` 3893 B、`unattended` 5051 B、`minimal` 429 B。工具 schema 不进正文；长度截断、空响应、跨轮重复、最后一步、压缩熔断与结束工具 `finish` 都由引擎负责，提示词不重复流程条款；无预算/截止时间/评分词汇。
 
 ## 生效方式
 
@@ -28,7 +28,7 @@
 
 ```bash
 python3 prompts/build_prompts.py   # 生成 agent/include/agent/prompts.hpp + agent/src/prompts.cpp
-# 在构建容器 ebuild 中 ninja -C build-0112 agent，产出 /workspace/ember-0.11.6-linux-x64
+# 在构建容器 ebuild 中 ninja -C build-0112 agent，产出 /workspace/ember-0.11.7-linux-x64
 ```
 
 ## 历史版本
