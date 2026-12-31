@@ -159,16 +159,43 @@ int main() {
     CHECK(msgs.back().content == "part three");
   }
 
-  // B. empty response: two continuations, then accepted.
+  // B. empty response: four continuations, then an explicit early-end notice.
   {
-    Fixture f({sseText("", "stop"), sseText("", "stop"), sseText("", "stop")});
+    Fixture f({sseText("", "stop"), sseText("", "stop"), sseText("", "stop"),
+               sseText("", "stop"), sseText("", "stop")});
     std::vector<agent::Message> msgs{{"user", "say something"}};
     std::vector<agent::StreamEvent> evs;
     int rc = agent::runTurn(f.client, msgs, opts, nullptr,
                             [&](agent::StreamEvent const& e) { evs.push_back(e); });
     CHECK(rc == 0);
-    CHECK(g_served == 3);
-    CHECK(notes(evs) == 2);
+    CHECK(g_served == 5);
+    CHECK(notes(evs) == 5);
+    bool sawEarlyEnd = false;
+    for (auto const& e : evs)
+      if (e.kind == agent::StreamKind::ToolResult && e.toolName == "context" &&
+          e.toolResult.find("turn ended early") != std::string::npos)
+        sawEarlyEnd = true;
+    CHECK(sawEarlyEnd);
+  }
+
+  // B2. three empty replies followed by a real finish call recover cleanly.
+  {
+    Fixture f({sseText("", "stop"), sseText("", "stop"), sseText("", "stop"),
+               sseTool("finish", "{\"summary\":\"RECOVERED\",\"status\":\"done\"}")});
+    std::vector<agent::Message> msgs{{"user", "say something"}};
+    std::vector<agent::StreamEvent> evs;
+    int execs = 0;
+    int rc = agent::runTurn(
+        f.client, msgs, opts,
+        [&](std::string const&, std::string const&) {
+          execs++;
+          return "{\"ok\":true,\"finished\":true}";
+        },
+        [&](agent::StreamEvent const& e) { evs.push_back(e); });
+    CHECK(rc == 0);
+    CHECK(g_served == 4);
+    CHECK(notes(evs) == 3);
+    CHECK(execs == 1);
   }
 
   // C. repeated tool call across rounds: suppressed on round 3, hard stop on round 4.

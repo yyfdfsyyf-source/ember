@@ -126,6 +126,9 @@ foreach(src ${TEST_SOURCES})
                     OR name STREQUAL "test_alltools"))
     continue()  # exercise the CDP / UI Automation paths, which are not built here
   endif()
+  if(name STREQUAL "test_retry")
+    continue()  # leftover from the pre-http-rewrite RetryPolicy; agent/retry.hpp no longer exists
+  endif()
   add_executable(${name} ${src})
   if(name STREQUAL "test_loop" OR name STREQUAL "test_prompts" OR name STREQUAL "test_client" OR name STREQUAL "test_tools" OR name STREQUAL "test_context"
      OR name STREQUAL "test_settings" OR name STREQUAL "test_trajectory"

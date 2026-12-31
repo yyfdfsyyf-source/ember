@@ -1029,6 +1029,29 @@ std::string toolPatch(std::string const& argsJson) {
   return mini::dump(res);
 }
 
+// Simple '*' / '?' glob matcher for entry names. Kept local and dependency-free
+// so file_list accepts both plain substrings and the glob patterns callers often
+// reach for (e.g. "*.cpp", "**/*") without silently returning an empty listing.
+static bool globMatchName(std::string const& pat, std::string const& name) {
+  size_t p = 0, q = 0, star = std::string::npos, match = 0;
+  while (q < name.size()) {
+    if (p < pat.size() && (pat[p] == '?' || pat[p] == name[q])) {
+      p++;
+      q++;
+    } else if (p < pat.size() && pat[p] == '*') {
+      star = p++;
+      match = q;
+    } else if (star != std::string::npos) {
+      p = star + 1;
+      q = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.size() && pat[p] == '*') p++;
+  return p == pat.size();
+}
+
 std::string toolFileList(std::string const& argsJson) {
   mini::Value args;
   if (!mini::tryParse(argsJson, args)) return "{\"error\":\"arguments must be a JSON object\"}";
@@ -1036,26 +1059,45 @@ std::string toolFileList(std::string const& argsJson) {
   std::string pattern = args.has("pattern") ? args.get("pattern")->asString() : "";
   size_t cap = args.has("max_entries") ? (size_t)args.get("max_entries")->asInt(500) : 500;
 
-  mini::Value res = mini::Value::makeObject();
-  res.set("path", mini::Value::makeString(path));
-  mini::Value entries = mini::Value::makeArray();
+  bool isGlob = pattern.find_first_of("*?") != std::string::npos;
+  // directory_iterator yields bare entry names, so a leading "**/" is a no-op
+  // path prefix (e.g. "**/*.cpp" should behave like "*.cpp").
+  if (isGlob && pattern.rfind("**/", 0) == 0) pattern = pattern.substr(3);
+
+  struct Entry {
+    std::string name;
+    bool dir;
+  };
+  std::vector<Entry> found;
   std::error_code ec;
-  size_t n = 0;
   try {
     for (auto const& de : std::filesystem::directory_iterator(path, ec)) {
       std::string name = de.path().filename().string();
-      if (!pattern.empty() && name.find(pattern) == std::string::npos) continue;
-      mini::Value je = mini::Value::makeObject();
-      je.set("name", mini::Value::makeString(name));
-      je.set("dir", mini::Value::makeBool(de.is_directory(ec)));
-      entries.arr.push_back(std::move(je));
-      if (++n >= cap) break;
+      if (!pattern.empty()) {
+        bool hit = isGlob ? globMatchName(pattern, name)
+                          : name.find(pattern) != std::string::npos;
+        if (!hit) continue;
+      }
+      found.push_back({std::move(name), de.is_directory(ec)});
     }
   } catch (std::exception const&) {
     return "{\"error\":\"cannot list path: " + truncateStr(path, 200) + "\"}";
   }
+  std::sort(found.begin(), found.end(),
+            [](Entry const& a, Entry const& b) { return a.name < b.name; });
+  if (cap < found.size()) found.resize(cap);
+
+  mini::Value res = mini::Value::makeObject();
+  res.set("path", mini::Value::makeString(path));
+  mini::Value entries = mini::Value::makeArray();
+  for (auto const& e : found) {
+    mini::Value je = mini::Value::makeObject();
+    je.set("name", mini::Value::makeString(e.name));
+    je.set("dir", mini::Value::makeBool(e.dir));
+    entries.arr.push_back(std::move(je));
+  }
   res.set("entries", std::move(entries));
-  res.set("count", mini::Value::makeInt((int64_t)n));
+  res.set("count", mini::Value::makeInt((int64_t)found.size()));
   return mini::dump(res);
 }
 
@@ -2971,7 +3013,8 @@ void registerBuiltinTools(ToolRegistry& reg) {
   mini::Value lp = objSchema(([] {
     mini::Value p = mini::Value::makeObject();
     p.set("path", strProp("Directory to list (default current dir)."));
-    p.set("pattern", strProp("Optional substring to filter entry names."));
+    p.set("pattern", strProp("Optional substring, or * / ? glob pattern (e.g. \"*.cpp\", "
+                             "\"**/*\"), to filter entry names."));
     p.set("max_entries", intProp("Maximum entries to return (default 500)."));
     return p;
   })(), {});

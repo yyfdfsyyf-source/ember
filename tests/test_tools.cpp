@@ -95,6 +95,21 @@ int main() {
   out = reg.run("file_list", "{\"path\":\".\"}");
   CHECK(out.find("agent_test_tmp.txt") != std::string::npos);
 
+  // file_list accepts glob patterns (including **/*) and returns sorted names
+  out = reg.run("file_write", "{\"path\":\"glob_b.txt\",\"content\":\"b\"}");
+  CHECK(out.find("\"ok\":true") != std::string::npos);
+  out = reg.run("file_list", "{\"path\":\".\",\"pattern\":\"**/*\"}");
+  CHECK(out.find("agent_test_tmp.txt") != std::string::npos);
+  CHECK(out.find("glob_b.txt") != std::string::npos);
+  out = reg.run("file_list", "{\"path\":\".\",\"pattern\":\"glob_?.txt\"}");
+  CHECK(out.find("glob_b.txt") != std::string::npos);
+  CHECK(out.find("agent_test_tmp.txt") == std::string::npos);
+  out = reg.run("file_list", "{\"path\":\".\",\"pattern\":\"agent_test_tmp.txt\"}");
+  CHECK(out.find("agent_test_tmp.txt") != std::string::npos);
+  CHECK(out.find("glob_b.txt") == std::string::npos);
+  out = reg.run("file_list", "{\"path\":\".\"}");
+  CHECK(out.find("agent_test_tmp.txt") < out.find("glob_b.txt"));
+
   // file errors
   CHECK(reg.run("file_read", "{\"path\":\"no_such_file_xyz\"}").find("error") != std::string::npos);
   CHECK(reg.run("file_write", "{}").find("error") != std::string::npos);

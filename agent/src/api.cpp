@@ -753,8 +753,9 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       if (blank && emptyStreak < policy.maxEmptyContinuations) {
         emptyStreak++;
         lengthStreak = 0;
-        messages.push_back({"user", "Your previous response had no visible output. Continue and "
-                                    "produce a visible response."});
+        messages.push_back({"user", "Your previous response had no visible output and no tool "
+                                    "call. The task is not finished yet: continue working, "
+                                    "call a tool, or call finish with a short summary."});
         bodyCache.invalidate();
         note("empty response, continuing (" + std::to_string(emptyStreak) + "/" +
              std::to_string(policy.maxEmptyContinuations) + ")");
@@ -777,7 +778,13 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
              std::to_string(policy.maxTextOnlyContinuations) + ")");
         continue;
       }
-      return 0;  // final answer received (or partial accepted after recovery cap)
+      // Never let a provider stuck on empty replies look like a normal finish:
+      // surface the abnormal ending so the caller/user can tell work is pending.
+      if (blank) {
+        note("turn ended early after " + std::to_string(emptyStreak + 1) +
+             " consecutive empty responses; no final answer was produced");
+      }
+      return 0;  // final answer received (or abnormal ending after recovery cap)
     }
     lengthStreak = 0;
     emptyStreak = 0;

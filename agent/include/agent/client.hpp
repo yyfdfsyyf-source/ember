@@ -69,7 +69,7 @@ class Client {
 struct TurnLoopPolicy {
   size_t compactBudgetTokens = 0;  // 0 disables in-turn compaction (app passes cfg_.budgetTokens)
   int maxLengthContinuations = 2;  // 3 consecutive finish_reason=length replies -> accept partial
-  int maxEmptyContinuations = 2;   // 3 consecutive empty replies -> accept partial
+  int maxEmptyContinuations = 4;   // 5 consecutive empty replies -> end turn with a clear notice
   int maxRepeatedCallStreak = 3;   // same tool call 3 rounds in a row -> stop re-executing
   int rapidRefillToolTurns = 3;    // min tool rounds after compaction before another is allowed
   int rapidRefillMax = 3;          // consecutive compacts before the breaker trips
