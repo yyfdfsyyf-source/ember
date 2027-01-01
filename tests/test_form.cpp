@@ -185,12 +185,117 @@ static void test_render() {
   CHECK(bottom.find("emit json") != std::string::npos);
 }
 
+static void test_mouse_api() {
+  tui::Form f;
+  std::vector<tui::Field> fields;
+  tui::Field a;
+  a.label = "model";
+  a.tag = "model";
+  a.value = "llama";
+  fields.push_back(a);
+  tui::Field b;
+  b.label = "json";
+  b.tag = "json";
+  b.kind = tui::FieldKind::Toggle;
+  b.value = "1";
+  fields.push_back(b);
+  for (int i = 0; i < 10; i++) {
+    tui::Field fd;
+    fd.label = "extra" + std::to_string(i);
+    fd.tag = "e" + std::to_string(i);
+    fd.value = "v";
+    fields.push_back(fd);
+  }
+  f.setFields(fields);
+
+  // setSelected + activateSelected behave like keyboard selection + Enter.
+  f.setSelected(1);
+  CHECK(f.selected() == 1);
+  CHECK(f.activateSelected() == false);  // toggle flips, no editing
+  auto snap = f.fieldsSnapshot();
+  CHECK(snap[1].value == "0");
+  f.setSelected(0);
+  CHECK(f.activateSelected() == true);  // text field starts editing
+  CHECK(f.editing());
+  f.cancelEditing();
+
+  // clickRow = select + act; out-of-range indexes clamp instead of crashing.
+  CHECK(f.clickRow(1) == false);
+  snap = f.fieldsSnapshot();
+  CHECK(snap[1].value == "1");  // flipped back on
+  f.setSelected(0);
+  (void)f.clickRow(9999);   // clamped to the last row (extra9, a text field)
+  CHECK(f.selected() == 11);
+  CHECK(f.editing());
+  f.cancelEditing();
+  (void)f.clickRow(-5);
+  CHECK(f.selected() == 0);
+
+  // render() records absolute row rectangles for mouse hit zones; group
+  // headers occupy a row but produce no rect.
+  tui::Screen s;
+  s.resize(40, 7);
+  f.setFields(fields);
+  f.setGroup("connection", 0, 1);
+  f.render(s, tui::Rect(2, 1, 36, 5),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           cardStyle(), tui::Style::plain().fg(tui::Color::rgb(90, 156, 245)),
+           tui::Style::plain().fg(tui::Color::rgb(200, 150, 80)),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           tui::Style::plain(), tui::Style::plain());
+  auto rects = f.rowRects();
+  CHECK(rects.size() == 3);  // 4 visible rows minus the group header
+  if (rects.size() == 3) {
+    CHECK(rects[0].index == 0 && rects[0].y == 2);  // below the header
+    CHECK(rects[1].index == 1 && rects[1].y == 3);
+    CHECK(rects[2].index == 2 && rects[2].y == 4);
+    CHECK(rects[0].x == 2 && rects[0].w == 36);
+  }
+}
+
+static void test_scroll() {
+  tui::Form f;
+  std::vector<tui::Field> fields;
+  for (int i = 0; i < 20; i++) {
+    tui::Field fd;
+    fd.label = "field" + std::to_string(i);
+    fd.tag = "f" + std::to_string(i);
+    fd.value = "v";
+    fields.push_back(fd);
+  }
+  f.setFields(fields);
+  // lastVisibleRows_ comes from the last render; simulate a 5-row page.
+  tui::Screen s;
+  s.resize(30, 6);
+  f.render(s, tui::Rect(0, 0, 30, 6),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           cardStyle(), tui::Style::plain().fg(tui::Color::rgb(90, 156, 245)),
+           tui::Style::plain().fg(tui::Color::rgb(200, 150, 80)),
+           tui::Style::plain().fg(tui::Color::rgb(128, 128, 128)),
+           tui::Style::plain(), tui::Style::plain());
+
+  f.scroll(3);                 // wheel down: window moves past fields 0-2
+  CHECK(f.selected() == 3);    // selection clamps to stay inside the window
+  f.scroll(-3);                // wheel back up: selection stays at 3 (in window)
+  CHECK(f.selected() == 3);
+  f.scroll(100);               // clamps to the bottom of the list
+  CHECK(f.selected() == 15);   // window top = 20 - 5 visible rows
+  f.scroll(-100);
+  CHECK(f.selected() == 4);    // window back at top; selection clamps to row 4
+  f.handle(key(tui::KeyHome)); // keyboard nav still works after wheeling
+  CHECK(f.selected() == 0);
+  f.scroll(0);                 // no-op
+  CHECK(f.selected() == 0);
+}
+
 int main() {
   test_navigation();
   test_toggle();
   test_edit();
   test_edit_escape_restores();
   test_render();
+  test_mouse_api();
+  test_scroll();
   if (failures == 0) {
     std::printf("test_form: all %d checks passed\n", checks);
     return 0;

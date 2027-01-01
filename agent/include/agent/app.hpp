@@ -383,6 +383,10 @@ class App {
   void notePageChange();
   void applyTransitionOverlay();
   void handleMouseClick(int x, int y);
+  // Transient save feedback shown on the settings page's hint bar (the page
+  // has no transcript status bar, so a bare Ctrl+S gave zero visible reply).
+  std::string settingsFlash_;
+  std::chrono::steady_clock::time_point settingsFlashAt_{};
   int lastPageId_ = -1;
   std::chrono::steady_clock::time_point pageAnimAt_{};
   bool pageAnimating_ = false;

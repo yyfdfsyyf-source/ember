@@ -3079,6 +3079,16 @@ void App::handleMouseClick(int x, int y) {
     }
     if (action == "metrics") { metricsOpen_ = true; forceFull_ = true; return; }
     if (action == "usage") { usageOpen_ = true; forceFull_ = true; return; }
+    if (action == "settings-save") {
+      saveSettings();
+      forceFull_ = true;
+      return;
+    }
+    if (action.rfind("settings-row:", 0) == 0) {
+      settingsForm_.clickRow(std::atoi(action.c_str() + strlen("settings-row:")));
+      forceFull_ = true;
+      return;
+    }
     if (action == "input") break;
   }
   // If no overlay was hit, clicking the input text places the caret there.
@@ -3348,6 +3358,13 @@ void App::handleEvent(tui::Event const& e) {
       return;
     }
     if (e.ch == tui::KeyCtrlS) {
+      // The settings page binds Ctrl+S to "save"; the global shortcut below
+      // (open settings) must not shadow it — this exact ordering bug made
+      // Ctrl+S inside the page reset the form and lose every unsaved edit.
+      if (settingsOpen_) {
+        saveSettings();
+        return;
+      }
       if (busy_) {
         setStatus("request in flight; open settings when it finishes");
       } else {
@@ -3551,7 +3568,11 @@ void App::handleEvent(tui::Event const& e) {
     return;
   }
   if (e.type == tui::EventType::Mouse && e.mouse.wheel != 0) {
-    if (settingsOpen_ || providerOpen_ || dialog_.active()) return;  // overlays own the wheel
+    if (settingsOpen_) {  // wheel scrolls the field list
+      settingsForm_.scroll(e.mouse.wheel > 0 ? -2 : 2);
+      return;
+    }
+    if (providerOpen_ || dialog_.active()) return;  // overlays own the wheel
     if (sessOpen_) {
       tui::Event ke;
       ke.type = tui::EventType::Key;
@@ -3599,10 +3620,29 @@ void App::handleEvent(tui::Event const& e) {
 }
 
 void App::openSettings() {
-  settingsForm_.setFields(buildSettingsFields(cfg_, tools_));
-  settingsForm_.setGroup("connection", 0, 6);
-  settingsForm_.setGroup("behavior", 6, 4);
-  settingsForm_.setGroup("tools", 10, 0);
+  std::vector<tui::Field> fs = buildSettingsFields(cfg_, tools_);
+  // Locate group headers by field tag, not by hard-coded offsets: the field
+  // list has grown several times and fixed indexes silently went stale
+  // (mode/thinking/budget all landed under the wrong header).
+  auto tagAt = [&](std::string const& t) {
+    for (size_t i = 0; i < fs.size(); i++)
+      if (fs[i].tag == t) return (int)i;
+    return -1;
+  };
+  std::string firstTool = tools_.names().empty() ? std::string() : tools_.names()[0];
+  int const behavior = tagAt("workspace_guard");
+  int const limits = tagAt("tool_result_cap");
+  int const output = tagAt("json_mode");
+  int const toolsAt = firstTool.empty() ? -1 : tagAt("tool:" + firstTool);
+  settingsForm_.setFields(std::move(fs));
+  auto group = [&](char const* name, int at) {
+    if (at >= 0) settingsForm_.setGroup(name, (size_t)at, 1);
+  };
+  group("connection", 0);  // first field, always present
+  group("behavior", behavior);
+  group("limits", limits);
+  group("output", output);
+  group("tools", toolsAt);
   settingsOpen_ = true;
   forceFull_ = true;  // full repaint on open so no cell from the old page survives
   setStatus("settings: \xE2\x86\x91\xE2\x86\x93 move, Enter edit/toggle, Ctrl+S save, Esc close");
@@ -3615,16 +3655,24 @@ void App::saveSettings() {
   applyTheme(cfg_.theme, cfg_.themeOverride);
   // reconnect the client if base url or key changed
   if (!client_.configure(cfg_.baseUrl, cfg_.apiKey)) {
+    settingsFlash_ = "\xE2\x9C\x97 invalid credentials";
+    settingsFlashAt_ = std::chrono::steady_clock::now();
     setStatus("warning: client credentials no longer valid");
     return;
   }
   if (!cfg_.settingsPath.empty()) {
     if (saveSettingsFile(cfg_.settingsPath, cfg_)) {
+      settingsFlash_ = "\xE2\x9C\x93 settings saved";
+      settingsFlashAt_ = std::chrono::steady_clock::now();
       setStatus("settings saved to " + cfg_.settingsPath);
     } else {
+      settingsFlash_ = "\xE2\x9C\x97 failed to write settings";
+      settingsFlashAt_ = std::chrono::steady_clock::now();
       setStatus("failed to write " + cfg_.settingsPath);
     }
   } else {
+    settingsFlash_ = "\xE2\x9C\x93 applied (no settings file)";
+    settingsFlashAt_ = std::chrono::steady_clock::now();
     setStatus("settings applied for this session (no settings file configured)");
   }
 }
@@ -5034,12 +5082,34 @@ void App::render() {
                          stCardDim(), stInputText().bg(cBgRaised()), stCursor(),
                          tui::Style::plain().fg(cAgent()).bg(cBgRaised()).attr(tui::AttrBold, true));
 
+    // Mouse: one hit zone per rendered field row. Clicking selects the row
+    // and acts (toggle flips, text fields enter inline editing).
+    for (auto const& fr : settingsForm_.rowRects())
+      hitZones_.push_back({fr.x, fr.y, fr.w, 1,
+                           "settings-row:" + std::to_string(fr.index),
+                           "点击选择/切换/编辑"});
+
     // footer hints
     int fy = rows_ - 1;
     if (fy >= 0) {
       std::string hints = "\xE2\x86\x91\xE2\x86\x93 move  Enter edit/toggle  Tab next  Ctrl+S save  Esc close";
+      // transient save result (the page has no transcript status bar): keep
+      // it visible for ~3s so a bare Ctrl+S clearly answers back.
+      if (!settingsFlash_.empty() &&
+          std::chrono::steady_clock::now() - settingsFlashAt_ < std::chrono::seconds(3)) {
+        hints += "   " + settingsFlash_;
+      } else if (!settingsFlash_.empty()) {
+        settingsFlash_.clear();
+      }
       tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
+      // Register the full row as "close" first, then overlay the save span:
+      // click dispatch checks zones back-to-front, so the save span wins
+      // where the two overlap.
       hitZones_.push_back({0, fy, cols_, 1, "close", "点击关闭"});
+      size_t const p = hints.find("Ctrl+S save");
+      if (p != std::string::npos)
+        hitZones_.push_back({(int)p, fy, (int)strlen("Ctrl+S save"), 1,
+                             "settings-save", "点击保存设置"});
     }
 
     tui::platform::hideCursor();

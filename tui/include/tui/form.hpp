@@ -37,6 +37,15 @@ struct Field {
 // KeyEscape/KeyEnter for its own handling by the return flags below.
 class Form {
  public:
+  // Where a field row was drawn during the last render(), in absolute screen
+  // coordinates — the app uses these to register mouse hit zones.
+  struct FieldRect {
+    int index = 0;  // field index
+    int y = 0;      // absolute screen row
+    int x = 0;      // absolute screen column (row start)
+    int w = 0;      // width in columns
+  };
+
   void setFields(std::vector<Field> fields);
   void setGroup(std::string const& name, size_t firstIndex, size_t count);
 
@@ -46,6 +55,19 @@ class Form {
   // Copy of the current field values (committed; any in-progress edit is
   // committed by commitEditing() first).
   std::vector<Field> fieldsSnapshot() const { return fields_; }
+  // Row rectangles recorded by the last render() call (absolute coords).
+  std::vector<FieldRect> const& rowRects() const { return rowRects_; }
+
+  // Move the selection (clamped); safe for mouse-driven selection.
+  void setSelected(int i);
+  // Act on the selected field as if Enter was pressed: flips a Toggle,
+  // starts inline editing for Text/Secret/Int. Returns true when editing
+  // was started.
+  bool activateSelected();
+  // Select then act — the mouse-click entry point.
+  bool clickRow(int i) { setSelected(i); return activateSelected(); }
+  // Scroll the visible window by `lines` field rows (mouse wheel).
+  void scroll(int lines);
 
   // True while inline editing is active (value is being typed).
   bool editing() const { return editing_; }
@@ -74,6 +96,8 @@ class Form {
   bool editing_ = false;
   Input editor_;
   std::vector<Field> fields_;
+  std::vector<FieldRect> rowRects_;  // filled by render()
+  int lastVisibleRows_ = 1;          // field rows per page, from the last render
   std::vector<std::pair<std::string, size_t>> groups_;  // (label, firstIndex)
   size_t groupEnd(size_t g) const {
     return (g + 1 < groups_.size()) ? groups_[g + 1].second : fields_.size();

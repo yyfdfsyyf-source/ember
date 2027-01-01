@@ -7,6 +7,33 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.13.5 — settings page actually editable (keyboard save + full mouse)
+
+- **Ctrl+S inside the settings page saved nothing**: the global "open
+  settings" shortcut ran before the page's own handler, so Ctrl+S re-opened
+  the page and silently discarded every unsaved edit. The page handler now
+  wins; Ctrl+S writes `settings.json` again. Found by a pty-driven end-to-end
+  run (edits stuck in the UI, file untouched).
+- Mouse support for the settings page (page previously ignored clicks):
+  `Form::render` now records each field row's absolute rect; the app
+  registers one hit zone per row, so clicking selects and acts — toggles
+  flip, text/secret/int fields start inline editing. The hint bar's
+  "Ctrl+S save" span is itself a click target; the rest of the bar closes.
+  The wheel scrolls the field list (`Form::scroll`, selection clamps into
+  view).
+- Visible save feedback: the page has no transcript status bar, so a bare
+  Ctrl+S gave zero reply. The hint bar now flashes "✓ settings saved"
+  (or the failure reason) for ~3 s.
+- `Form` API for the above: `rowRects()`, `setSelected()`,
+  `activateSelected()`, `clickRow()`, `scroll()`. Widest label keeps a blank
+  column before its value (values no longer touch the label).
+- Settings group headers are located by field tag instead of hard-coded
+  offsets that silently went stale as fields were added (mode/thinking/
+  budget had fallen under the wrong headers).
+- `test_form` extended to 44 checks (mouse API, scroll clamping, rect
+  recording); pty acceptance: 20/20 settings checks + 13/13 HUD/mouse
+  regression.
+
 ### Plugins (A-track, milestone 1)
 
 - Transport extracted to `RpcProcess` (`agent/include/agent/rpc.hpp` +

@@ -8,6 +8,7 @@ namespace tui {
 void Form::setFields(std::vector<Field> fields) {
   fields_ = std::move(fields);
   groups_.clear();
+  rowRects_.clear();
   selected_ = 0;
   topVisible_ = 0;
   editing_ = false;
@@ -24,6 +25,39 @@ void Form::setGroup(std::string const& name, size_t firstIndex, size_t count) {
 Field const* Form::selectedField() const {
   if (selected_ < 0 || selected_ >= (int)fields_.size()) return nullptr;
   return &fields_[selected_];
+}
+
+void Form::setSelected(int i) {
+  if (editing_) commitEditing();  // moving away commits an in-progress edit
+  selected_ = i;
+  clampSelected();
+}
+
+bool Form::activateSelected() {
+  if (selected_ < 0 || selected_ >= (int)fields_.size()) return false;
+  Field& f = fields_[selected_];
+  if (f.kind == FieldKind::Toggle) {
+    f.value = (f.value == "1") ? "0" : "1";
+    return false;
+  }
+  editor_.setText(f.value);
+  editor_.setCursor((int)f.value.size());
+  editing_ = true;
+  return true;
+}
+
+void Form::scroll(int lines) {
+  if (lines == 0) return;
+  int maxTop = (int)fields_.size() - lastVisibleRows_;
+  if (maxTop < 0) maxTop = 0;
+  topVisible_ += lines;
+  if (topVisible_ > maxTop) topVisible_ = maxTop;
+  if (topVisible_ < 0) topVisible_ = 0;
+  // keep the selection inside the window
+  if (selected_ < topVisible_) selected_ = topVisible_;
+  if (selected_ >= topVisible_ + lastVisibleRows_)
+    selected_ = topVisible_ + lastVisibleRows_ - 1;
+  clampSelected();
 }
 
 void Form::clampSelected() {
@@ -166,16 +200,18 @@ void Form::render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focus
                  : (valueSt.bgColor().mode() ? valueSt : focusSt);
     if (base.bgColor().mode()) wipe.st = Style::plain().bg(base.bgColor());
   }
-  // compute label column width (display width, not bytes — CJK labels)
+  // compute label column width (display width, not bytes — CJK labels).
+  // +3 keeps at least one blank column between the widest label and its value.
   int labelW = 0;
   for (auto const& f : fields_) labelW = std::max(labelW, utf8Width(f.label));
-  labelW += 2;
+  labelW += 3;
   if (labelW > box.w - 4 && box.w > 4) labelW = box.w - 4;
   if (labelW < 1) labelW = 1;
 
   // One row reserved at the bottom for the selected field's description.
   int rows = box.h - 1;
   if (rows < 1) rows = 1;
+  lastVisibleRows_ = rows;
   // scroll so the selected field is visible
   if (selected_ < topVisible_) topVisible_ = selected_;
   if (selected_ >= topVisible_ + rows) topVisible_ = selected_ - rows + 1;
@@ -211,6 +247,7 @@ void Form::render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focus
 
   // draw visible rows
   int y = 0;
+  rowRects_.clear();
   for (size_t k = (size_t)topVisible_; k < rowsList.size() && y < rows; k++) {
     Row const& r = rowsList[k];
     int ry = box.y + y;
@@ -225,6 +262,7 @@ void Form::render(Screen& s, Rect box, Style labelSt, Style valueSt, Style focus
       y++;
       continue;
     }
+    rowRects_.push_back({(int)r.idx, ry, box.x, box.w});
     Field const& f = fields_[r.idx];
     bool isSel = (int)r.idx == selected_;
     // Selection is a thin rail + brighter label, never a full inverted row;
