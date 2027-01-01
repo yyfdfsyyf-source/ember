@@ -1189,6 +1189,8 @@ std::string App::runSubagent(std::string const& description, std::string const& 
     ChatOptions copts;
     copts.model = cfg_.model;
     copts.stream = false;
+    copts.thinking = cfg_.thinking;
+    copts.thinkingStyle = cfg_.thinkingStyle;
     copts.systemPrompt = opts.systemPrompt;
     copts.toolResultCap = cfg_.toolResultCap;
     copts.prune = cfg_.pruneBeforeSend;
@@ -2260,6 +2262,8 @@ void App::startTurnInternal(std::string const& userText, bool autoTurn) {
         ChatOptions copts;
         copts.model = cfg_.model;
         copts.stream = false;
+        copts.thinking = cfg_.thinking;
+        copts.thinkingStyle = cfg_.thinkingStyle;
         copts.systemPrompt = pinnedSysPrompt_;
         copts.toolResultCap = cfg_.toolResultCap;
         copts.prune = cfg_.pruneBeforeSend;
@@ -2583,6 +2587,8 @@ void App::runCommand(std::string const& line) {
         ChatOptions copts;
         copts.model = cfg_.model;
         copts.stream = false;
+        copts.thinking = cfg_.thinking;
+        copts.thinkingStyle = cfg_.thinkingStyle;
         compactConversation(client_, snapshot, copts, cfg_.budgetTokens,
                             [this](std::string const& note) {
                               StreamEvent ev;

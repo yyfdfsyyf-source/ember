@@ -266,6 +266,70 @@ int main() {
     CHECK(msgs[2].content.find("SUMMARY OF OLD WORK") != std::string::npos);
   }
 
+  // E2. an existing summary is merged as EXISTING SUMMARY, never nested.
+  {
+    std::string merged =
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"
+        "\"KEY FACTS\\n- release code LARK-4821-QUARTZ\"},\"finish_reason\":\"stop\"}]}";
+    Fixture f({merged});
+    std::vector<agent::Message> msgs;
+    msgs.push_back({"user", "EXACT ORIGINAL REQUEST"});
+    msgs.push_back({"system", "[Summarized earlier conversation]\n"
+                               "system: [Summarized earlier conversation]\n"
+                               "- release code LARK-4821-QUARTZ\n"});
+    for (int i = 0; i < 40; i++) {
+      msgs.push_back({"user", std::string(400, 'x') + std::to_string(i)});
+      msgs.push_back({"assistant", std::string(400, 'y') + std::to_string(i)});
+    }
+    bool did = agent::compactConversation(f.client, msgs, opts, 2000);
+    CHECK(did);
+    CHECK(g_served == 1);
+    CHECK(g_bodies.size() == 1);
+    CHECK(g_bodies[0].find("Existing summary to carry forward") != std::string::npos);
+    CHECK(g_bodies[0].find("LARK-4821-QUARTZ") != std::string::npos);
+    // The nested legacy header must be cleaned before reaching the model.
+    CHECK(g_bodies[0].find("[Summarized earlier conversation]") == std::string::npos);
+    // Result has exactly one summary message with exactly one header.
+    int summaries = 0;
+    for (auto const& m : msgs) {
+      if (m.role == "system" && m.content.rfind("[Summarized earlier conversation]", 0) == 0) {
+        summaries++;
+        CHECK(m.content.find("[Summarized earlier conversation]", 26) == std::string::npos);
+      }
+    }
+    CHECK(summaries == 1);
+  }
+
+  // E3. repeated compaction keeps facts and stays a single flat summary.
+  {
+    std::vector<std::string> responses;
+    for (int t = 0; t < 3; t++)
+      responses.push_back(
+          "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"
+          "\"SUMMARY: release code LARK-4821-QUARTZ still valid\"},\"finish_reason\":\"stop\"}]}");
+    Fixture f(responses);
+    std::vector<agent::Message> msgs;
+    msgs.push_back({"user", "EXACT ORIGINAL REQUEST"});
+    for (int round = 0; round < 3; round++) {
+      for (int i = 0; i < 20; i++) {
+        msgs.push_back({"user", std::string(400, 'x') + std::to_string(round) + "_" + std::to_string(i)});
+        msgs.push_back({"assistant", std::string(400, 'y') + std::to_string(round) + "_" + std::to_string(i)});
+      }
+      bool did = agent::compactConversation(f.client, msgs, opts, 2000);
+      CHECK(did);
+    }
+    CHECK(g_served == 3);
+    int summaries = 0;
+    for (auto const& m : msgs) {
+      if (m.role == "system" && m.content.rfind("[Summarized earlier conversation]", 0) == 0) {
+        summaries++;
+        CHECK(m.content.find("[Summarized earlier conversation]", 26) == std::string::npos);
+        CHECK(m.content.find("LARK-4821-QUARTZ") != std::string::npos);
+      }
+    }
+    CHECK(summaries == 1);
+  }
+
   // F. text-only reply never ends the turn; the finish tool does.
   {
     Fixture f({sseText("I think I am done", "stop"),
