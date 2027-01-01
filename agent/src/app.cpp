@@ -2048,15 +2048,19 @@ void App::runPluginCommand(std::string const& rest) {
 }
 
 std::vector<std::string> App::makeToolSubset() const {
-  static const char* kMinimal[] = {"shell_exec", "edit", "ask_user", "finish"};
   Mode m = modeFromString(cfg_.mode);
-  if (m == Mode::Minimal) {
-    std::vector<std::string> out;
-    for (auto const* c : kMinimal) {
-      Tool const* t = tools_.find(c);
-      if (t && t->enabled) out.push_back(c);
+  {
+    // Restrictive modes advertise exactly their allowlist (plus plugin/MCP
+    // tools further down); open modes fall through to the full core set.
+    std::vector<std::string> allow = modeToolAllowlist(m);
+    if (!allow.empty()) {
+      std::vector<std::string> out;
+      for (auto const& c : allow) {
+        Tool const* t = tools_.find(c);
+        if (t && t->enabled) out.push_back(c);
+      }
+      return out;
     }
-    return out;
   }
   static const char* kCore[] = {
       "shell_exec",          "web_fetch",       "web_search",
@@ -2828,19 +2832,19 @@ void App::runCommand(std::string const& line) {
   }
   if (rest == "mode") {
     setStatus("mode: " + cfg_.mode +
-              "   (/mode standard | minimal | ptc | creator)");
+              "   (/mode coder|office|design|plan|standard|minimal|ptc|creator)");
     return;
   }
   if (rest.rfind("mode ", 0) == 0) {
     std::string name = rest.substr(5);
-    Mode m = modeFromString(name);
-    if (modeToString(m) != name) {
-      setStatus("mode: standard | minimal | ptc | creator");
+    if (!isValidModeName(name)) {
+      setStatus("mode: coder|office|design|plan|standard|minimal|ptc|creator"
+                "  (\xe5\x8f\xaf\xe7\x94\xa8\xe4\xb8\xad\xe6\x96\x87: \xe7\xbc\x96\xe7\xa0\x81/\xe5\x8a\x9e\xe5\x85\xac/\xe8\xae\xbe\xe8\xae\xa1/\xe8\xa7\x84\xe5\x88\x92)");
       return;
     }
-    cfg_.mode = name;
+    cfg_.mode = modeToString(modeFromString(name));  // normalize alias
     if (!cfg_.settingsPath.empty()) saveSettingsFile(cfg_.settingsPath, cfg_);
-    setStatus("mode: " + name +
+    setStatus("mode: " + cfg_.mode +
               (cfg_.settingsPath.empty() ? "  (this session only)" : "  (saved)"));
     return;
   }
@@ -4337,7 +4341,7 @@ void App::printHelp(bool firstRun) {
   cmd("  /json        切换 JSON 模式    /model NAME 切换模型");
   cmd("  /model       分组模型列表(settings.json 配 providers/groups)  /model add|rm NAME");
   cmd("  /theme NAME  主题 ember|ember-light|terminal|nord|gruvbox|dracula|solarized");
-  cmd("  /mode NAME   模式 standard|minimal|ptc|creator");
+  cmd("  /mode NAME   模式 coder|office|design|plan|standard|minimal|ptc|creator （中文别名: 编码/办公/设计/规划）");
   cmd("  /think NAME  思考强度 auto|none|minimal|low|medium|high|max(auto=不发参数)");
   cmd("  /think NAME  模型思考强度 auto|none|minimal|low|medium|high|max (auto=不发参数)");
   cmd("                  standard=全部工具 ptc=run_code批量 minimal=shell+edit creator=运行时检查");
@@ -4418,7 +4422,7 @@ App::ArgSug App::argSuggest(std::string const& text) const {
   } else if (cmd == "theme") {
     pool = {"ember", "ember-light", "terminal", "nord", "gruvbox", "dracula", "solarized"};
   } else if (cmd == "mode") {
-    pool = {"standard", "minimal", "ptc", "creator"};
+    pool = modeNames();
   } else if (cmd == "think") {
     pool = thinkingLevels();
   } else {

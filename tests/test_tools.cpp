@@ -202,6 +202,52 @@ int main() {
   CHECK(agent::modeAllowsTool(agent::Mode::Minimal, "edit"));
   CHECK(!agent::modeAllowsTool(agent::Mode::Minimal, "web_fetch"));
   CHECK(agent::modeAllowsTool(agent::Mode::Standard, "web_fetch"));
+  // scenario modes: parsing (with aliases), roundtrip, allowlists, instructions
+  CHECK(agent::modeFromString("coder") == agent::Mode::Coder);
+  CHECK(agent::modeFromString("coding") == agent::Mode::Coder);
+  CHECK(agent::modeFromString("office") == agent::Mode::Office);
+  CHECK(agent::modeFromString("design") == agent::Mode::Design);
+  CHECK(agent::modeFromString("plan") == agent::Mode::Plan);
+  CHECK(agent::modeFromString("planning") == agent::Mode::Plan);
+  CHECK(agent::modeFromString("办公") == agent::Mode::Office);
+  CHECK(agent::modeFromString("设计") == agent::Mode::Design);
+  CHECK(agent::modeFromString("规划") == agent::Mode::Plan);
+  CHECK(agent::modeFromString("编码") == agent::Mode::Coder);
+  CHECK(agent::modeToString(agent::Mode::Coder) == "coder");
+  CHECK(agent::modeToString(agent::Mode::Office) == "office");
+  CHECK(agent::modeToString(agent::Mode::Design) == "design");
+  CHECK(agent::modeToString(agent::Mode::Plan) == "plan");
+  CHECK(agent::isValidModeName("office") && agent::isValidModeName("规划") &&
+        agent::isValidModeName("编码"));
+  CHECK(!agent::isValidModeName("bogus") && !agent::isValidModeName("你好"));
+  // coder keeps the full standard surface
+  CHECK(agent::modeAllowsTool(agent::Mode::Coder, "verify"));
+  CHECK(agent::modeAllowsTool(agent::Mode::Coder, "shell_exec"));
+  CHECK(agent::modeToolAllowlist(agent::Mode::Coder).empty());
+  // office: documents, not dev machinery
+  CHECK(agent::modeAllowsTool(agent::Mode::Office, "file_write"));
+  CHECK(agent::modeAllowsTool(agent::Mode::Office, "shell_exec"));
+  CHECK(!agent::modeAllowsTool(agent::Mode::Office, "verify"));
+  CHECK(!agent::modeAllowsTool(agent::Mode::Office, "desktop_click"));
+  CHECK(!agent::modeAllowsTool(agent::Mode::Office, "subagent"));
+  // design: adds desktop_* for inspecting real screens
+  CHECK(agent::modeAllowsTool(agent::Mode::Design, "desktop_click"));
+  CHECK(agent::modeAllowsTool(agent::Mode::Design, "shell_exec"));
+  CHECK(!agent::modeAllowsTool(agent::Mode::Design, "verify"));
+  // plan: research + write only, nothing executes
+  CHECK(agent::modeAllowsTool(agent::Mode::Plan, "web_search"));
+  CHECK(agent::modeAllowsTool(agent::Mode::Plan, "file_write"));
+  CHECK(!agent::modeAllowsTool(agent::Mode::Plan, "shell_exec"));
+  CHECK(!agent::modeAllowsTool(agent::Mode::Plan, "desktop_click"));
+  // every restrictive-mode allowlist covers finish (turns must be endable)
+  for (agent::Mode m : {agent::Mode::Minimal, agent::Mode::Office, agent::Mode::Design,
+                        agent::Mode::Plan}) {
+    CHECK(agent::modeAllowsTool(m, "finish"));
+    CHECK(agent::modeAllowsTool(m, "ask_user"));
+    CHECK(!agent::modeInstructions(m).empty());
+  }
+  CHECK(agent::modeInstructions(agent::Mode::Coder).find("tests") != std::string::npos);
+  CHECK(agent::modeNames().size() == 8);
   {
     auto ex = agent::modeExtraTools(agent::Mode::Ptc);
     CHECK(ex.size() == 1 && ex[0] == "run_code");

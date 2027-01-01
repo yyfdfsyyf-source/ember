@@ -488,7 +488,7 @@ std::vector<tui::Field> buildSettingsFields(AppConfig const& cfg,
   f.label = "mode";
   f.tag = "mode";
   f.value = cfg.mode;
-  f.hint = "standard | minimal | ptc | creator";
+  f.hint = "coder | office | design | plan | standard | minimal | ptc | creator";
   fields.push_back(f);
 
   f = tui::Field{};

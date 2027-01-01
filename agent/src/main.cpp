@@ -27,7 +27,7 @@ void printHelp() {
   "  --tool-cap N        tool result byte cap (0 = unlimited; default 4096)\n"
   "  --no-prune          disable redundant-output pruning before each request\n"
   "  --rules PATH        AGENTS.md/SKILL.md file injected at turn start\n"
-  "  --mode NAME        run-mode preset: standard|minimal|ptc|creator (env AGENT_MODE)\n"
+  "  --mode NAME        run-mode preset: coder|office|design|plan|standard|minimal|ptc|creator (env AGENT_MODE)\n"
   "  --thinking NAME    model thinking strength: auto|none|minimal|low|medium|high|max\n"
   "                      (auto sends no field; the wire spelling comes from the\n"
   "                      provider's thinking_style; env AGENT_THINKING)\n"

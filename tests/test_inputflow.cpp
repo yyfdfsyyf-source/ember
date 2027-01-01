@@ -74,6 +74,28 @@ int main() {
     return 1;
   }
 
+  // --- mode tool gate: restrictive modes refuse unlisted tools at execTool ---
+  {
+    struct Case { const char* mode; const char* tool; bool allowed; };
+    Case cases[] = {
+        {"office", "file_write", true},
+        {"office", "verify", false},
+        {"plan", "file_write", true},
+        {"plan", "shell_exec", false},
+        {"design", "desktop_click", true},
+        {"design", "verify", false},
+        {"coder", "verify", true},
+        {"standard", "shell_exec", true},
+    };
+    for (auto const& c : cases) {
+      app.cfg_.mode = c.mode;
+      std::string out = app.execTool(c.tool, "{}");
+      bool denied = out.find("not available in mode") != std::string::npos;
+      CHECK(c.allowed ? !denied : denied);
+    }
+    app.cfg_.mode = "standard";
+  }
+
   // --- plain typing --------------------------------------------------------
   for (char c : std::string("hel"))
     app.handleEvent(key((uint32_t)c));
