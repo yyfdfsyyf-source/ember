@@ -160,7 +160,8 @@ inline AutoChoice detectAuto(std::string const& text, std::string const& cwd = {
       {"实现", 2}, {"修复", 3}, {"修改", 2}, {"数据库", 3}, {"sql", 3},
       {"接口", 2}, {"脚本", 2}, {"依赖", 2}, {"安装", 2}, {"构建", 2},
       {"python", 3}, {"c++", 3}, {"javascript", 3}, {"typescript", 3},
-      {"docker", 3}, {"shell", 2}, {"运行", 2}, {"命令", 2}, {"源码", 3},
+      {"docker", 3}, {"shell", 2}, {"运行", 2}, {"执行", 2}, {"终端", 2},
+      {"命令", 2}, {"源码", 3},
       {"file", 1}, {"test", 2}, {"code", 2}, {"build", 2}, {"api", 2},
       {"error", 2}, {"fix", 2}, {"compile", 3}, {"refactor", 3}});
   int sDesign = scoreWords(low, {
