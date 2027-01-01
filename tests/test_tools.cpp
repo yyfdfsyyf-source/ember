@@ -247,7 +247,9 @@ int main() {
     CHECK(!agent::modeInstructions(m).empty());
   }
   CHECK(agent::modeInstructions(agent::Mode::Coder).find("tests") != std::string::npos);
-  CHECK(agent::modeNames().size() == 8);
+  CHECK(agent::modeNames().size() == 9);
+  CHECK(agent::modeFromString("auto") == agent::Mode::Auto);
+  CHECK(agent::isValidModeName("auto"));
   {
     auto ex = agent::modeExtraTools(agent::Mode::Ptc);
     CHECK(ex.size() == 1 && ex[0] == "run_code");

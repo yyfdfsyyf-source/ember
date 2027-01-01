@@ -868,6 +868,9 @@ bool App::init(AppConfig const& cfg) {
                 o.set("model", mini::Value::makeString(cfg_.model));
                 o.set("base_url", mini::Value::makeString(cfg_.baseUrl));
                 o.set("mode", mini::Value::makeString(cfg_.mode));
+                o.set("direction", mini::Value::makeString(cfg_.direction));
+                o.set("active_scenario", mini::Value::makeString(modeToString(activeScenario_)));
+                o.set("active_direction", mini::Value::makeString(directionToString(activeDirection_)));
                 o.set("budget_tokens", mini::Value::makeInt((int64_t)cfg_.budgetTokens));
                 o.set("tool_result_cap", mini::Value::makeInt((int64_t)cfg_.toolResultCap));
                 o.set("shell_enabled", mini::Value::makeBool(cfg_.shellEnabled));
@@ -1621,10 +1624,14 @@ void App::appendBlock(std::string const& text, tui::Style st, bool asLine) {
 void App::appendError(std::string const& text) { appendBlock("\xE2\x9C\x98 " + text, stError(), true); }
 
 std::string App::execTool(std::string const& name, std::string const& argsJson) {
-  if (!modeAllowsTool(modeFromString(cfg_.mode), name)) {
+  // Manual modes follow cfg_.mode immediately; auto mode uses the scenario
+  // locked at turn start (so tools cannot change mid-turn).
+  Mode const gating = modeFromString(cfg_.mode) == Mode::Auto
+                          ? activeToolScenario_ : modeFromString(cfg_.mode);
+  if (!modeAllowsTool(gating, name)) {
     mini::Value e = mini::Value::makeObject();
     e.set("error", mini::Value::makeString("tool '" + name + "' is not available in mode '" +
-                                           cfg_.mode + "'"));
+                                           modeToString(gating) + "'"));
     return mini::dump(e);
   }
   auto t0 = std::chrono::steady_clock::now();
@@ -2095,8 +2102,36 @@ void App::runPluginCommand(std::string const& rest) {
   setStatus("用法: /plugin [list] | add DIR|git:URL | remove N | reload");
 }
 
+void App::resolveModeForTurn(std::string const& userText) {
+  Mode const cfgMode = modeFromString(cfg_.mode);
+  Direction const cfgDir = directionFromString(cfg_.direction);
+  if (cfgMode == Mode::Auto) {
+    lastAuto_ = detectAuto(userText, std::filesystem::current_path().string());
+    activeScenario_ = lastAuto_.scenario;
+    activeToolScenario_ = autoEffectiveTools(lastAuto_);
+    activeDirection_ = (cfgDir == Direction::Auto) ? lastAuto_.direction : cfgDir;
+  } else {
+    activeScenario_ = cfgMode;
+    activeToolScenario_ = cfgMode;
+    // Direction still composes with a manually chosen scenario.
+    activeDirection_ = (cfgDir == Direction::Auto)
+                           ? detectAuto(userText, std::string()).direction
+                           : cfgDir;
+  }
+}
+
+std::string App::modeStatusLine() const {
+  std::string dir = directionToString(activeDirection_);
+  std::string dirTag = cfg_.direction == "auto" ? "auto(" + dir + ")" : dir;
+  if (modeFromString(cfg_.mode) == Mode::Auto)
+    return "mode: auto \xE2\x86\x92 " + autoBanner(lastAuto_) +
+           "  [" + lastAuto_.reason + "]  direction: " + dirTag;
+  return "mode: " + modeToString(activeScenario_) + "  direction: " + dirTag;
+}
+
 std::vector<std::string> App::makeToolSubset() const {
-  Mode m = modeFromString(cfg_.mode);
+  Mode m = modeFromString(cfg_.mode) == Mode::Auto ? activeToolScenario_
+                                                  : modeFromString(cfg_.mode);
   {
     // Restrictive modes advertise exactly their allowlist (plus plugin/MCP
     // tools further down); open modes fall through to the full core set.
@@ -2195,6 +2230,8 @@ bool App::maybeAutoContinue() {
 
 void App::startTurnInternal(std::string const& userText, bool autoTurn) {
   if (busy_.exchange(true)) return;
+  resolveModeForTurn(userText);  // lock scenario + direction for this whole turn
+  setStatus(modeStatusLine());
   if (!autoTurn) autoTurnsSinceUser_ = 0;
   metrics_.beginTurn();
   {
@@ -2213,6 +2250,11 @@ void App::startTurnInternal(std::string const& userText, bool autoTurn) {
     convo_.append("  \xE2\xA7\x97 后台任务完成，自动续跑\n", stToolResult());
   else
     appendUserCard(userText);
+  // Make automatic scenario+direction visible on every turn so the user can
+  // spot a misclassification and override with /mode or /direction.
+  if (modeFromString(cfg_.mode) == Mode::Auto)
+    convo_.append("  \xE2\x86\xB3 auto \xE2\x86\x92 " + autoBanner(lastAuto_) +
+                  "  (" + lastAuto_.reason + ")\n", stDim());
   convo_.append("", stAssistant());
 
   turnNum_++;
@@ -2252,6 +2294,8 @@ void App::startTurnInternal(std::string const& userText, bool autoTurn) {
     // affecting composition changes.
     std::string sig = cfg_.promptProfile + "\x01" + cfg_.systemPrompt + "\x01" +
                       cfg_.rulesPath + "\x01" + cfg_.mode + "\x01" +
+                      modeToString(activeScenario_) + "\x01" +
+                      directionToString(activeDirection_) + "\x01" +
                       std::to_string(cfg_.activeWorkspace) + "\x01" +
                       std::to_string(plugins_.size());
     if (sig != pinnedSysSignature_) {
@@ -2262,8 +2306,12 @@ void App::startTurnInternal(std::string const& userText, bool autoTurn) {
       if (!rules.empty()) sys += "\n\n" + rules;
       std::string skills = pluginSkillsText(plugins_);
       if (!skills.empty()) sys += "\n\n" + skills;
-      std::string mi = modeInstructions(modeFromString(cfg_.mode));
+      // Scenario prompt (what kind of work + tool discipline), then direction
+      // prompt (how to advance this turn). Both can be automatic or manual.
+      std::string mi = modeInstructions(activeScenario_);
       if (!mi.empty()) sys += "\n\n" + mi;
+      std::string di = directionInstructions(activeDirection_);
+      if (!di.empty()) sys += "\n\n" + di;
       sys += workspaceNote();
       pinnedSysPrompt_ = std::move(sys);
       pinnedSysSignature_ = std::move(sig);
@@ -2895,20 +2943,41 @@ void App::runCommand(std::string const& line) {
     return;
   }
   if (rest == "mode") {
-    setStatus("mode: " + cfg_.mode +
-              "   (/mode coder|office|design|plan|standard|minimal|ptc|creator)");
+    setStatus(modeStatusLine() +
+              "   (/mode auto|coder|office|design|plan|standard|minimal|ptc|creator)");
     return;
   }
   if (rest.rfind("mode ", 0) == 0) {
     std::string name = rest.substr(5);
     if (!isValidModeName(name)) {
-      setStatus("mode: coder|office|design|plan|standard|minimal|ptc|creator"
-                "  (\xe5\x8f\xaf\xe7\x94\xa8\xe4\xb8\xad\xe6\x96\x87: \xe7\xbc\x96\xe7\xa0\x81/\xe5\x8a\x9e\xe5\x85\xac/\xe8\xae\xbe\xe8\xae\xa1/\xe8\xa7\x84\xe5\x88\x92)");
+      setStatus("mode: auto|coder|office|design|plan|standard|minimal|ptc|creator"
+                "  (\xe5\x8f\xaf\xe7\x94\xa8\xe4\xb8\xad\xe6\x96\x87: \xe8\x87\xAA\xe5\x8A\xA8/\xe7\xBC\x96\xe7\xA0\x81/\xe5\x8A\x9E\xe5\x85\xAC/\xe8\xAE\xBE\xe8\xAE\xA1/\xe8\xA7\x84\xe5\x88\x92)");
       return;
     }
     cfg_.mode = modeToString(modeFromString(name));  // normalize alias
+    resolveModeForTurn(std::string());               // reflect immediately
     if (!cfg_.settingsPath.empty()) saveSettingsFile(cfg_.settingsPath, cfg_);
     setStatus("mode: " + cfg_.mode +
+              (cfg_.settingsPath.empty() ? "  (this session only)" : "  (saved)"));
+    return;
+  }
+  if (rest == "direction") {
+    setStatus("direction: " + cfg_.direction + "  (" + directionToString(activeDirection_) +
+              " 本轮)   (/direction auto|explore|plan|build|review|deliver)");
+    return;
+  }
+  if (rest.rfind("direction ", 0) == 0) {
+    std::string name = rest.substr(10);
+    if (!isValidDirectionName(name)) {
+      setStatus("direction: auto|explore|plan|build|review|deliver"
+                "  (\xe8\x87\xAA\xe5\x8A\xA8/\xe6\x8E\xA2\xE7\xB4\xA2/\xe8\xA7\x84\xE5\x88\x92/\xe6\x9E\x84\xE5\xBB\xBA/\xe5\xAE\xA1\xE6\x9F\xA5/\xe4\xBA\xA4\xE4\xBB\x98)");
+      return;
+    }
+    cfg_.direction = directionToString(directionFromString(name));
+    activeDirection_ = cfg_.direction == "auto" ? lastAuto_.direction
+                                                : directionFromString(cfg_.direction);
+    if (!cfg_.settingsPath.empty()) saveSettingsFile(cfg_.settingsPath, cfg_);
+    setStatus("direction: " + cfg_.direction +
               (cfg_.settingsPath.empty() ? "  (this session only)" : "  (saved)"));
     return;
   }
@@ -4544,7 +4613,8 @@ CmdDef const kCommands[] = {
     {"compact", "压缩上下文(减少 token 用量)", "", false},
     {"model", "切换模型(服务商随分组自动切换) NAME|编号|add|rm|fetch", "", true},
     {"theme", "切换主题 ember|ember-light|terminal|nord|gruvbox|dracula|solarized", "", true},
-    {"mode", "切换运行模式 coder|office|design|plan|standard|minimal|ptc|creator", "", true},
+    {"mode", "查询/切换运行模式 auto|coder|office|design|plan|standard|minimal|ptc|creator", "", false},
+    {"direction", "查询/切换方向 auto|explore|plan|build|review|deliver", "", false},
     {"think", "模型思考强度 auto|none|minimal|low|medium|high|max", "", true},
     {"mcp", "MCP 服务器连接状态", "", false},
     {"ws", "工作区: /ws list|use N|add PATH|rm N|on|off", "", true},
@@ -4631,7 +4701,8 @@ void App::printHelp(bool firstRun) {
   cmd("  /json        切换 JSON 模式    /model NAME 切换模型");
   cmd("  /model       分组模型列表(settings.json 配 providers/groups)  /model add|rm NAME");
   cmd("  /theme NAME  主题 ember|ember-light|terminal|nord|gruvbox|dracula|solarized");
-  cmd("  /mode NAME   模式 coder|office|design|plan|standard|minimal|ptc|creator （中文别名: 编码/办公/设计/规划）");
+  cmd("  /mode NAME   模式 auto|coder|office|design|plan|standard|minimal|ptc|creator （中文: 自动/编码/办公/设计/规划）");
+  cmd("  /direction   方向 auto|explore|plan|build|review|deliver（自动搭配场景，与 /mode 正交）");
   cmd("  /think NAME  思考强度 auto|none|minimal|low|medium|high|max(auto=不发参数)");
   cmd("  /think NAME  模型思考强度 auto|none|minimal|low|medium|high|max (auto=不发参数)");
   cmd("                  standard=全部工具 ptc=run_code批量 minimal=shell+edit creator=运行时检查");
@@ -4675,14 +4746,20 @@ void App::printHelp(bool firstRun) {
 std::vector<int> App::commandMatches(std::string const& filter, bool prefix) const {
   std::string f = lowerAscii(filter);
   int n = (int)(sizeof kCommands / sizeof kCommands[0]);
-  std::vector<int> out;
+  std::vector<int> exact, out;
   for (int i = 0; i < n; i++) {
     std::string nm = lowerAscii(kCommands[i].name);
     if (f.empty() ||
-        (prefix ? nm.rfind(f, 0) == 0 : nm.find(f) != std::string::npos))
-      out.push_back(i);
+        (prefix ? nm.rfind(f, 0) == 0 : nm.find(f) != std::string::npos)) {
+      // An exact command name wins over a longer command that merely shares
+      // the prefix: "/mode" must not autocomplete to "/model " (and swallow
+      // whatever the user types next as the model name).
+      if (!f.empty() && nm == f) exact.push_back(i);
+      else out.push_back(i);
+    }
   }
-  return out;
+  exact.insert(exact.end(), out.begin(), out.end());
+  return exact;
 }
 
 bool App::cmdSuggestActive() const {
@@ -4713,6 +4790,8 @@ App::ArgSug App::argSuggest(std::string const& text) const {
     pool = {"ember", "ember-light", "terminal", "nord", "gruvbox", "dracula", "solarized"};
   } else if (cmd == "mode") {
     pool = modeNames();
+  } else if (cmd == "direction") {
+    pool = directionNames();
   } else if (cmd == "think") {
     pool = thinkingLevels();
   } else {

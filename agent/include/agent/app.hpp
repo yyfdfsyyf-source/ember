@@ -1,4 +1,5 @@
 #pragma once
+#include "agent/automode.hpp"
 #include "agent/client.hpp"
 #include "agent/context.hpp"
 #include "agent/metrics.hpp"
@@ -95,7 +96,10 @@ struct AppConfig {
   std::string defaultApiKey;
   std::string tracePath;    // non-empty: append the trajectory (event log) here
   std::string rulesPath;    // non-empty: AGENTS.md/SKILL.md to inject at turn start
-  std::string mode = "standard";  // run-mode preset: standard | minimal | ptc | creator
+  std::string mode = "standard";  // standard | minimal | ptc | creator | coder | office | design | plan | auto
+  // Direction prompt layered on top of the scenario mode:
+  // "auto" (infer per turn) | explore | plan | build | review | deliver.
+  std::string direction = "auto";
   // Thinking strength sent with every request: auto (send nothing) | none |
   // minimal | low | medium | high | max. The wire spelling comes from the active
   // provider's thinkingStyle.
@@ -292,6 +296,14 @@ class App {
   // this session, so the request body shrinks as the conversation grows.
   std::vector<std::string> makeToolSubset() const;
   void noteToolUsed(std::string const& name);
+  // Resolve scenario + direction for the current turn (called once at turn
+  // start). Manual /mode and /direction override either layer independently.
+  void resolveModeForTurn(std::string const& userText);
+  Mode activeScenario() const { return activeScenario_; }
+  Mode activeToolScenario() const { return activeToolScenario_; }
+  Direction activeDirection() const { return activeDirection_; }
+  AutoChoice lastAutoChoice() const { return lastAuto_; }
+  std::string modeStatusLine() const;
   // Delegated sub-agent turn: runs one full runTurn() loop on the calling
   // thread with a fresh message list and returns the final text answer.
   // Sub-agents get their own Client (parallel-safe), context compression,
@@ -310,6 +322,12 @@ class App {
   // are reused across turns until an input that affects composition changes.
   std::string pinnedSysSignature_;
   std::string pinnedSysPrompt_;
+  // Effective scenario/direction for the current turn (resolved from cfg_.mode
+  // and cfg_.direction; auto mode re-evaluates on every user message).
+  Mode activeScenario_ = Mode::Standard;
+  Mode activeToolScenario_ = Mode::Standard;
+  Direction activeDirection_ = Direction::Auto;
+  AutoChoice lastAuto_;
   ToolRegistry tools_;
   Client client_;
   std::vector<std::unique_ptr<PluginProcess>> plugins_;

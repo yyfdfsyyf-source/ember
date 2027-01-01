@@ -15,9 +15,11 @@ namespace agent {
 //   office  : documents & communication; no code-verification/desktop machinery
 //   design  : visual & interaction; adds desktop_* for inspecting real screens
 //   plan    : planning & research; read-only local + web, no execution tools
-enum class Mode : int { Standard = 0, Minimal, Ptc, Creator, Coder, Office, Design, Plan };
+//   auto    : detect scenario per turn (see agent/automode.hpp) + direction prompt
+enum class Mode : int { Standard = 0, Minimal, Ptc, Creator, Coder, Office, Design, Plan, Auto };
 
 inline Mode modeFromString(std::string const& s) {
+  if (s == "auto" || s == "\xE8\x87\xAA\xE5\x8A\xA8") return Mode::Auto;
   if (s == "minimal") return Mode::Minimal;
   if (s == "ptc") return Mode::Ptc;
   if (s == "creator") return Mode::Creator;
@@ -37,18 +39,19 @@ inline std::string modeToString(Mode m) {
     case Mode::Office: return "office";
     case Mode::Design: return "design";
     case Mode::Plan: return "plan";
+    case Mode::Auto: return "auto";
     default: return "standard";
   }
 }
 
 inline std::vector<std::string> modeNames() {
-  return {"standard", "minimal", "ptc", "creator", "coder", "office", "design", "plan"};
+  return {"auto", "standard", "minimal", "ptc", "creator", "coder", "office", "design", "plan"};
 }
 
 // Chinese aliases accepted by /mode, settings and --mode for input convenience.
 inline bool isValidModeName(std::string const& s) {
   static const char* kNames[] = {
-      "standard", "minimal", "ptc", "creator",
+      "auto", "standard", "minimal", "ptc", "creator",
       "coder", "coding", "office", "design", "plan", "planning"};
   for (auto* n : kNames)
     if (s == n) return true;

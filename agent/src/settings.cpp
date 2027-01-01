@@ -1,4 +1,5 @@
 #include "agent/app.hpp"
+#include "agent/automode.hpp"
 #include "agent/mode.hpp"
 #include "agent/prompts.hpp"
 #include "agent/settings.hpp"
@@ -159,6 +160,8 @@ bool loadSettingsFile(std::string const& path, AppConfig& cfg) {
     cfg.promptProfile = v->s;
   if ((v = root.get("theme")) && v->type == mini::Value::String) cfg.theme = v->s;
   if ((v = root.get("mode")) && v->type == mini::Value::String) cfg.mode = v->s;
+  if ((v = root.get("direction")) && v->type == mini::Value::String)
+    cfg.direction = directionToString(directionFromString(v->s));
   if ((v = root.get("thinking")) && v->type == mini::Value::String)
     cfg.thinking = thinkingLevelFromString(v->s);
   readThinkingStyle(root.get("thinking_style"), cfg.thinkingStyle);
@@ -311,6 +314,10 @@ bool saveSettingsFile(std::string const& path, AppConfig const& cfg) {
   root.set("prompt_profile", mini::Value::makeString(cfg.promptProfile));
   root.set("theme", mini::Value::makeString(cfg.theme));
   root.set("mode", mini::Value::makeString(cfg.mode));
+  root.set("direction", mini::Value::makeString(
+                            isValidDirectionName(cfg.direction)
+                                ? directionToString(directionFromString(cfg.direction))
+                                : "auto"));
   root.set("thinking", mini::Value::makeString(thinkingLevelFromString(cfg.thinking)));
   if (!cfg.thinkingStyle.empty())
     root.set("thinking_style", mini::Value::makeString(cfg.thinkingStyle));
@@ -494,7 +501,14 @@ std::vector<tui::Field> buildSettingsFields(AppConfig const& cfg,
   f.label = "mode";
   f.tag = "mode";
   f.value = cfg.mode;
-  f.hint = "coder | office | design | plan | standard | minimal | ptc | creator";
+  f.hint = "auto | coder | office | design | plan | standard | minimal | ptc | creator";
+  fields.push_back(f);
+
+  f = tui::Field{};
+  f.label = "direction";
+  f.tag = "direction";
+  f.value = cfg.direction;
+  f.hint = "auto | explore | plan | build | review | deliver (prompt layered on mode)";
   fields.push_back(f);
 
   f = tui::Field{};
@@ -681,6 +695,8 @@ void applySettingsFields(AppConfig& cfg, std::vector<tui::Field> const& fields,
       cfg.theme = f.value;
     } else if (f.tag == "mode") {
       cfg.mode = modeToString(modeFromString(f.value));  // normalize unknown -> standard
+    } else if (f.tag == "direction") {
+      cfg.direction = directionToString(directionFromString(f.value));
     } else if (f.tag == "thinking") {
       cfg.thinking = thinkingLevelFromString(f.value);  // normalize unknown -> auto
     } else if (f.tag == "budget") {

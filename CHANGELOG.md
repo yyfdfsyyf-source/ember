@@ -7,6 +7,34 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.14.0 — auto mode: scenario prompts × direction prompts
+
+- **`/mode auto`** picks a scenario per turn from the user's message plus weak
+  workspace signals, and composes the existing scenario prompt
+  (`modeInstructions`) and tool allowlist for that turn. Tool gating only
+  tightens on an *explicit* textual match for a restrictive scenario; an
+  ambiguous message keeps the full tool set so a misclassification can never
+  block real work. Each auto turn shows one dim line
+  `↳ auto → coder + build (代码任务)` so the choice is visible and overridable.
+- **`/direction auto|explore|plan|build|review|deliver`** adds an orthogonal,
+  short 1-2 sentence direction prompt on top of any scenario (manual or auto):
+  gather evidence, plan before acting, build + verify, review without fixing,
+  or deliver a finished artifact. `auto` infers the direction from the request;
+  "先别做/不要改/只分析" holds execution regardless of build verbs.
+- Both settings are persisted in `settings.json` (`mode`, `direction`) and
+  editable in the settings page; `/mode` and `/direction` support Tab/↑↓
+  completion and Chinese aliases (自动/探索/规划/构建/审查/交付).
+- Fixed a command-completion ambiguity exposed by `/mode`: an exact command
+  name now wins over a longer prefix-sharing command, and `/mode` /
+  `/direction` no longer force an argument on bare queries (previously
+  `/mode` + Enter completed to `/model ` and swallowed the next input as a
+  model name).
+- New `agent/include/agent/automode.hpp` (zero extra model calls, local
+  deterministic detection) and `tests/test_automode.cpp` (62 checks);
+  `test_tools` / `test_inputflow` updated for the new mode. pty acceptance
+  13/13 (real model turns + persistence + manual override), settings 20/20,
+  HUD/mouse regression 13/13, all core unit suites green.
+
 ### 0.13.5 — settings page actually editable (keyboard save + full mouse)
 
 - **Ctrl+S inside the settings page saved nothing**: the global "open

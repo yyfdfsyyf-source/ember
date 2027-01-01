@@ -131,7 +131,7 @@ foreach(src ${TEST_SOURCES})
     continue()  # leftover from the pre-http-rewrite RetryPolicy; agent/retry.hpp no longer exists
   endif()
   add_executable(${name} ${src})
-  if(name STREQUAL "test_loop" OR name STREQUAL "test_prompts" OR name STREQUAL "test_client" OR name STREQUAL "test_tools" OR name STREQUAL "test_context"
+  if(name STREQUAL "test_automode" OR name STREQUAL "test_loop" OR name STREQUAL "test_prompts" OR name STREQUAL "test_client" OR name STREQUAL "test_tools" OR name STREQUAL "test_context"
      OR name STREQUAL "test_settings" OR name STREQUAL "test_trajectory"
      OR name STREQUAL "test_background" OR name STREQUAL "test_usage"
      OR name STREQUAL "test_plugins" OR name STREQUAL "test_mcp"
