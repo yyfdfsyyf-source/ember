@@ -697,14 +697,22 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
     // In-turn compaction with a rapid-refill breaker (ZCode/OpenCode): a long
     // turn no longer overflows mid-way, and a model that immediately refills
     // the window cannot trap us in compaction -> overflow -> compaction.
-    if (policy.compactBudgetTokens > 0 &&
-        estimateMessagesTokens(messages) > policy.compactBudgetTokens) {
+    // The breaker only DELAYS compaction, it never disables it: past 2x budget
+    // an emergency compaction always runs, otherwise a refill-heavy turn
+    // (many large tool results) grows the window without bound and degrades
+    // every later request (observed live: 15.3k tokens on a 6k budget).
+    size_t ctxNow = estimateMessagesTokens(messages);
+    if (policy.compactBudgetTokens > 0 && ctxNow > policy.compactBudgetTokens) {
       bool breaker = consecutiveCompacts >= policy.rapidRefillMax &&
                      toolRoundsSinceCompact < policy.rapidRefillToolTurns;
-      if (breaker) {
+      bool emergency = ctxNow > policy.compactBudgetTokens * 2;
+      if (breaker && !emergency) {
         note("compaction breaker: skipping in-turn compaction after " +
              std::to_string(consecutiveCompacts) + " consecutive compactions");
       } else {
+        if (emergency)
+          note("emergency compaction: context at " + std::to_string(ctxNow) + " tokens (" +
+               std::to_string(policy.compactBudgetTokens * 2) + " cap)");
         bool did = compactConversation(client, messages, opts, policy.compactBudgetTokens, note);
         consecutiveCompacts++;
         toolRoundsSinceCompact = 0;
@@ -780,11 +788,13 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       }
       // Never let a provider stuck on empty replies look like a normal finish:
       // surface the abnormal ending so the caller/user can tell work is pending.
+      // Callers key off the non-zero rc (TUI error line, serve turn_end).
       if (blank) {
         note("turn ended early after " + std::to_string(emptyStreak + 1) +
              " consecutive empty responses; no final answer was produced");
+        return -4;  // abnormal ending: no final answer was produced
       }
-      return 0;  // final answer received (or abnormal ending after recovery cap)
+      return 0;  // final answer received (or partial accepted after recovery cap)
     }
     lengthStreak = 0;
     emptyStreak = 0;

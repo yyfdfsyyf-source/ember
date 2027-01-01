@@ -167,7 +167,7 @@ int main() {
     std::vector<agent::StreamEvent> evs;
     int rc = agent::runTurn(f.client, msgs, opts, nullptr,
                             [&](agent::StreamEvent const& e) { evs.push_back(e); });
-    CHECK(rc == 0);
+    CHECK(rc == -4);  // empty-exhausted early end must not look like success
     CHECK(g_served == 5);
     CHECK(notes(evs) == 5);
     bool sawEarlyEnd = false;
