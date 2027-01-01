@@ -772,29 +772,56 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       // A text-only reply is not an ending: the turn ends only through the
       // finish tool. Nudge with a hard cap so a provider that never calls
       // tools still terminates instead of looping forever.
+      bool textOnlyCap = false;
       if (policy.requireFinishTool && !lastStep && !blank &&
           lastFinishReason != "length" &&
           textOnlyStreak < policy.maxTextOnlyContinuations) {
         textOnlyStreak++;
-        messages.push_back({"user",
-                            "A text-only reply does not end the turn. Call the finish tool "
-                            "with a short summary when the work is complete, or keep using "
-                            "tools to finish the remaining work."});
+        // Quote the model's own last words: on long tasks small models get
+        // stuck promising an action ("let me fix parser.py") and re-emitting
+        // the same explanation instead of actually issuing a tool call.
+        // Anchoring to their exact sentence pushes them to act, or to report
+        // honestly that work remains instead of looping until the cap.
+        std::string quote = text;
+        if (quote.size() > 240) {
+          size_t cut = 240;
+          while (cut > 0 && (static_cast<unsigned char>(quote[cut]) & 0xC0) == 0x80) cut--;
+          quote = quote.substr(0, cut);
+        }
+        std::string nudge =
+            (textOnlyStreak == 1)
+                ? "Your last reply was text only and contained no tool call. You wrote: \"" +
+                      quote + "\"\nDo not repeat or explain it again. Issue ONE concrete tool "
+                      "call now that performs the action you just described, or call finish "
+                      "with an honest short summary ONLY if the entire request is complete."
+                : "You have now replied with text only " + std::to_string(textOnlyStreak) +
+                      " times in a row without any tool call. Stop explaining. Make ONE tool "
+                      "call immediately: either the concrete step still pending, or finish "
+                      "with an explicit INCOMPLETE report listing exactly what remains.";
+        messages.push_back({"user", nudge});
         bodyCache.invalidate();
-        note("text-only reply, finish tool required (" +
-             std::to_string(textOnlyStreak) + "/" +
+        note("text-only reply, nudged to act (" + std::to_string(textOnlyStreak) + "/" +
              std::to_string(policy.maxTextOnlyContinuations) + ")");
         continue;
       }
-      // Never let a provider stuck on empty replies look like a normal finish:
-      // surface the abnormal ending so the caller/user can tell work is pending.
-      // Callers key off the non-zero rc (TUI error line, serve turn_end).
+      if (policy.requireFinishTool && !lastStep && !blank &&
+          lastFinishReason != "length") {
+        textOnlyCap = true;  // exhausted text-only nudges without calling finish
+      }
+      // Never let a provider stuck on empty replies or endless text-only
+      // explanations look like a normal finish: surface the abnormal ending so
+      // the caller/user can tell work is pending. Callers key off rc != 0.
       if (blank) {
         note("turn ended early after " + std::to_string(emptyStreak + 1) +
              " consecutive empty responses; no final answer was produced");
         return -4;  // abnormal ending: no final answer was produced
       }
-      return 0;  // final answer received (or partial accepted after recovery cap)
+      if (textOnlyCap) {
+        note("turn ended early after " + std::to_string(textOnlyStreak) +
+             " text-only replies without a tool call or finish; no final answer was produced");
+        return -4;  // abnormal ending: work is still pending
+      }
+      return 0;  // final answer received
     }
     lengthStreak = 0;
     emptyStreak = 0;

@@ -7,6 +7,26 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.14.1 — large-project loop fixes (found by real multi-module run)
+
+A real 44-minute, 545-tool-call run on spark-x2.6-4b (building a 6-module
+Python project with 25 unit tests) exposed two loop reliability bugs:
+
+- **Text-only nudge loop**: after writing 6 modules and spotting a bug in
+  `parser.py`, the model got stuck repeating "let me fix it" as plain text
+  (2/2 nudges) without issuing any tool call. Nudges now quote the model's
+  own last sentence, demand ONE concrete tool call (or an explicit
+  INCOMPLETE finish), and escalate to an honest-report instruction on the
+  second pass. Before: 26 tool calls then stuck. After: 282 tool calls and
+  the full project skeleton (8 modules, 6 samples, 8 HTML pages, 25 tests).
+- **Fake success on text-only cap**: exhausting text-only continuations
+  still returned `rc=0 completed` when `finish` was never called. Now
+  returns `-4` with an explicit "no final answer was produced" note,
+  matching the empty-response path. `test_loop` case G updated accordingly.
+
+Also confirmed the honest `rc=-4` ending and session-resume iteration on
+the same project (errors 19 -> 7 in pass 2).
+
 ### 0.14.0 — auto mode: scenario prompts × direction prompts
 
 - **`/mode auto`** picks a scenario per turn from the user's message plus weak

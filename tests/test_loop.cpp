@@ -140,6 +140,14 @@ static int notes(std::vector<agent::StreamEvent> const& events) {
   return n;
 }
 
+static std::string notesText(std::vector<agent::StreamEvent> const& events) {
+  std::string out;
+  for (auto const& e : events)
+    if (e.kind == agent::StreamKind::ToolResult && e.toolName == "context")
+      out += e.toolResult + "\n";
+  return out;
+}
+
 int main() {
   agent::ChatOptions opts;
   opts.model = "test-model";
@@ -353,7 +361,8 @@ int main() {
     CHECK(msgs.back().content == "ALL DONE");
   }
 
-  // G. hard cap on text-only continuations so a stuck provider still terminates.
+  // G. hard cap on text-only continuations: terminate AND report abnormal end
+  // (rc=-4), never disguise unfinished work as rc=0 success.
   {
     Fixture f({sseText("text 1", "stop"), sseText("text 2", "stop"),
                sseText("text 3", "stop")});
@@ -361,10 +370,11 @@ int main() {
     std::vector<agent::StreamEvent> evs;
     int rc = agent::runTurn(f.client, msgs, opts, nullptr,
                             [&](agent::StreamEvent const& e) { evs.push_back(e); });
-    CHECK(rc == 0);
+    CHECK(rc == -4);
     CHECK(g_served == 3);
-    CHECK(notes(evs) == 2);
+    CHECK(notes(evs) == 3);  // 2 nudges + 1 abnormal-ending note
     CHECK(msgs.back().content == "text 3");
+    CHECK(notesText(evs).find("no final answer") != std::string::npos);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);
