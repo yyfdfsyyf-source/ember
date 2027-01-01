@@ -512,9 +512,28 @@ struct OutputWindow {
   }
 };
 
+namespace {
+
+std::mutex g_toolCancelMu;
+std::shared_ptr<std::atomic<bool>> g_toolCancelFlag;
+
+}  // namespace
+
+void setToolCancelFlag(std::shared_ptr<std::atomic<bool>> flag) {
+  std::lock_guard<std::mutex> lk(g_toolCancelMu);
+  g_toolCancelFlag = std::move(flag);
+}
+
+std::shared_ptr<std::atomic<bool>> toolCancelFlag() {
+  std::lock_guard<std::mutex> lk(g_toolCancelMu);
+  return g_toolCancelFlag;
+}
+
 #ifdef _WIN32
 CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
-                               unsigned timeoutMs) {
+                               unsigned timeoutMs,
+                               std::shared_ptr<std::atomic<bool>> cancel) {
+  (void)cancel;
   CapturedCmd res;
   HANDLE rPipe = NULL, wPipe = NULL;
   SECURITY_ATTRIBUTES sa;
@@ -591,7 +610,8 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
 }
 #else
 CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
-                               unsigned timeoutMs) {
+                               unsigned timeoutMs,
+                               std::shared_ptr<std::atomic<bool>> cancel) {
   CapturedCmd res;
   int fds[2];
   if (pipe(fds) != 0) return res;
@@ -603,6 +623,9 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
   }
   if (pid == 0) {
     // Child: stick to async-signal-safe calls between fork and exec.
+    // Own process group so the parent can kill the whole command tree (a
+    // shell plus its children) on timeout or user cancellation.
+    setpgid(0, 0);
     close(fds[0]);
     dup2(fds[1], STDOUT_FILENO);
     dup2(STDOUT_FILENO, STDERR_FILENO);
@@ -610,12 +633,17 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
     execl("/bin/sh", "sh", "-c", fullCmd.c_str(), static_cast<char*>(nullptr));
     _exit(127);
   }
+  setpgid(pid, pid);  // either child or parent wins the race; ignore failure
   close(fds[1]);
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
   OutputWindow win(cap);
   char buf[4096];
   for (;;) {
+    if (cancel && cancel->load(std::memory_order_relaxed)) {
+      res.cancelled = true;
+      break;
+    }
     auto leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                       deadline - std::chrono::steady_clock::now()).count();
     if (leftMs <= 0) {
@@ -626,9 +654,9 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
     pf.fd = fds[0];
     pf.events = POLLIN;
     pf.revents = 0;
-    // Poll in <=1s slices so a stalled child is still caught by the deadline
-    // even if the machine's clock moves.
-    int pr = poll(&pf, 1, (int)std::min<long long>(leftMs, 1000));
+    // Poll in <=200ms slices so cancellation and the deadline are responsive
+    // even when the child produces no output.
+    int pr = poll(&pf, 1, (int)std::min<long long>(leftMs, 200));
     if (pr < 0) {
       if (errno == EINTR) continue;
       break;
@@ -646,13 +674,17 @@ CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
   }
   close(fds[0]);
 
-  if (res.timedOut) ::kill(pid, SIGKILL);
+  if (res.timedOut || res.cancelled) {
+    ::kill(-pid, SIGKILL);  // whole process group
+    ::kill(pid, SIGKILL);   // fallback if setpgid failed
+  }
   int status = 0;
   while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
   }
   // wait() 状态的高字节才是退出码，不拆的话 `exit 3` 会读成 768。
   res.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  res.out = win.result() + (res.timedOut ? "\n...[timed out]" : "");
+  res.out = win.result() +
+            (res.cancelled ? "\n...[cancelled]" : res.timedOut ? "\n...[timed out]" : "");
   return res;
 }
 #endif
@@ -674,15 +706,16 @@ std::string toolShellExec(std::string const& argsJson) {
   std::string full = cmd + " 2>&1";
 #endif
 #ifdef _WIN32
-  CapturedCmd c = runCommandCaptured(full, cap, (DWORD)timeoutMs);
+  CapturedCmd c = runCommandCaptured(full, cap, (DWORD)timeoutMs, toolCancelFlag());
 #else
-  CapturedCmd c = runCommandCaptured(full, cap, timeoutMs);
+  CapturedCmd c = runCommandCaptured(full, cap, timeoutMs, toolCancelFlag());
 #endif
   mini::Value res = mini::Value::makeObject();
   res.set("command", mini::Value::makeString(cmd));
   res.set("output", mini::Value::makeString(c.out));
   res.set("exit_code", mini::Value::makeInt(c.exitCode));
   res.set("timed_out", mini::Value::makeBool(c.timedOut));
+  res.set("cancelled", mini::Value::makeBool(c.cancelled));
   res.set("truncated", mini::Value::makeBool(c.out.size() >= cap));
   return mini::dump(res);
 }
@@ -738,12 +771,13 @@ std::string toolVerify(std::string const& argsJson) {
 #else
     std::string full = c + " 2>&1";
 #endif
-    CapturedCmd out = runCommandCaptured(full, cap, timeoutMs);
+    CapturedCmd out = runCommandCaptured(full, cap, timeoutMs, toolCancelFlag());
     if (out.exitCode != 0) anyFailed = true;
     mini::Value one = mini::Value::makeObject();
     one.set("command", mini::Value::makeString(c));
     one.set("exit_code", mini::Value::makeInt(out.exitCode));
     one.set("timed_out", mini::Value::makeBool(out.timedOut));
+    one.set("cancelled", mini::Value::makeBool(out.cancelled));
     one.set("output", mini::Value::makeString(out.out));
     results.arr.push_back(std::move(one));
   }

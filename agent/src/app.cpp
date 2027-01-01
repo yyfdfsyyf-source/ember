@@ -2162,6 +2162,9 @@ void App::startTurn(std::string const& userText) {
   // and the transport aborts the transfer instead of draining the response.
   cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
   opts.cancel = cancelFlag_;
+  // Foreground shell tools share this token so Esc / "cancel" kills their
+  // child process group instead of waiting for long commands to finish.
+  setToolCancelFlag(cancelFlag_);
 
   worker_ = std::thread([this, snapshot, opts]() mutable {
     int rc = 0;
@@ -2222,6 +2225,7 @@ void App::startTurn(std::string const& userText) {
       rc = 1;
     }
 
+    setToolCancelFlag(nullptr);
     StreamEvent done;
     done.kind = StreamKind::TurnComplete;
     done.turnRc = rc;

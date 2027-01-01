@@ -2,6 +2,7 @@
 #include "agent/mode.hpp"
 #include "agent/tools.hpp"
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -412,6 +413,29 @@ int main() {
     CHECK(blocked.find("\"status\":\"blocked\"") != std::string::npos);
     CHECK(blocked.find("\"ok\":true") != std::string::npos);
   }
+
+#ifndef _WIN32
+  // Cancellation kills the foreground shell's process group promptly.
+  {
+    auto flag = std::make_shared<std::atomic<bool>>(false);
+    agent::setToolCancelFlag(flag);
+    std::thread killer([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      flag->store(true);
+    });
+    auto t0 = std::chrono::steady_clock::now();
+    std::string r = agent::toolShellExec("{\"command\":\"sleep 20; echo LATE\"}");
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - t0).count();
+    killer.join();
+    agent::setToolCancelFlag(nullptr);
+    mini::Value v;
+    CHECK(mini::tryParse(r, v));
+    CHECK(v.get("cancelled") && v.get("cancelled")->asBool());
+    CHECK(v.get("output")->asString().find("LATE") == std::string::npos);
+    CHECK(ms < 5000);
+  }
+#endif
 
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

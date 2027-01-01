@@ -1,5 +1,6 @@
 #pragma once
 #include "minijson.hpp"
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -100,14 +101,24 @@ class ToolRegistry {
 
 // Run `fullCmd` through the system (CreateProcess / fork+exec), capturing the
 // combined stdout+stderr up to `cap` bytes (0 = unlimited) with a hard
-// `timeoutMs` deadline. Exposed for tests and /plugin's git source.
+// `timeoutMs` deadline. When `cancel` is set, flipping it aborts the running
+// command (POSIX: kills the child's process group) instead of waiting for the
+// command to finish. Exposed for tests and /plugin's git source.
 struct CapturedCmd {
   std::string out;
   int exitCode = -1;
   bool timedOut = false;
+  bool cancelled = false;
 };
-CapturedCmd runCommandCaptured(std::string const& fullCmd, size_t cap,
-                               unsigned timeoutMs);
+CapturedCmd runCommandCaptured(
+    std::string const& fullCmd, size_t cap, unsigned timeoutMs,
+    std::shared_ptr<std::atomic<bool>> cancel = nullptr);
+
+// Shared cancellation token for foreground shell tools. App installs its
+// per-turn token so a user cancel / Esc terminates in-flight shell commands
+// immediately rather than waiting for them to run to completion.
+void setToolCancelFlag(std::shared_ptr<std::atomic<bool>> flag);
+std::shared_ptr<std::atomic<bool>> toolCancelFlag();
 
 // Register the built-in text-first tool set (shell/file/web).
 void registerBuiltinTools(ToolRegistry& reg);
