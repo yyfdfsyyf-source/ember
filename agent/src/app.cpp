@@ -4935,7 +4935,7 @@ void App::render() {
           static char const* ascii = "|/-\\";
           glyph = std::string(1, ascii[frame_ % 4]);
         }
-        left = glyph + " working";
+        left = glyph + " working \xC2\xB7 Esc \xE4\xB8\xAD\xE6\x96\xAD";
       }
       if (left.empty())
         left = asking() ? std::string("Enter answer \xC2\xB7 Esc cancel") : cwdLabel();
@@ -5084,6 +5084,29 @@ int App::run() {
       }
 
       parser_.expireTimeout();
+      {
+        // A lone ESC only becomes a key after the input idle timeout, and
+        // expireTimeout() queues the event. Without dispatching it here, an
+        // Esc pressed while a turn is busy would only take effect when the
+        // user's NEXT keypress arrives.
+        tui::Event ev;
+        bool dispatched = false;
+        while (parser_.next(ev)) {
+          if (ev.type == tui::EventType::Resize) {
+            int nc, nr;
+            tui::platform::getSize(nc, nr);
+            if (nc != cols_ || nr != rows_) resize(nc, nr);
+            continue;
+          }
+          handleEvent(ev);
+          dispatched = true;
+        }
+        if (dispatched) {
+          drainEvents();
+          render();
+          lastFrame = std::chrono::steady_clock::now();
+        }
+      }
 
       if (tui::platform::resizePending()) {
         int nc, nr;
