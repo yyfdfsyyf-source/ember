@@ -68,6 +68,7 @@ int main() {
   agent::AppConfig cfg;
   cfg.baseUrl = "http://127.0.0.1:1/v1";  // offline; commands only
   cfg.tracePath = "";
+  cfg.animations = false;  // deterministic fast-render assertions
   agent::App app;
   if (!app.init(cfg)) {
     std::cerr << "FAIL: init\n";

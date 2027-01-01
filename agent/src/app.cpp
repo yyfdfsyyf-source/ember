@@ -1,6 +1,7 @@
 #include "agent/app.hpp"
 #include "agent/background.hpp"
 #include "agent/http.hpp"
+#include "agent/metrics.hpp"
 #include "agent/mode.hpp"
 #include "agent/prompts.hpp"
 #include "agent/session.hpp"
@@ -645,12 +646,12 @@ tui::Style stRailBase() { return g_theme.railBase; }
 
 tui::MdTheme mdTheme() { return g_theme.md; }
 
-void enableModes(tui::Capabilities const& c) {
+void enableModes(tui::Capabilities const& c, bool mouseOn) {
   using tui::platform::writeAll;
   if (!c.ansi) return;
 #ifndef _WIN32
   // POSIX: input is read as a VT byte stream, so terminal-side tracking modes apply.
-  if (c.mouse) writeAll("\x1b[?1000h\x1b[?1002h\x1b[?1006h", 24);
+  if (c.mouse && mouseOn) writeAll("\x1b[?1000h\x1b[?1002h\x1b[?1006h", 24);
   if (c.bracketedPaste) writeAll("\x1b[?2004h", 8);
   if (c.focusEvents) writeAll("\x1b[?1004h", 8);
 #else
@@ -666,7 +667,7 @@ void enableModes(tui::Capabilities const& c) {
   // conversation and step the input history by pointer location.
   char const* wt = std::getenv("WT_SESSION");
   if (wt && *wt) {
-    if (c.mouse) writeAll("\x1b[?1000h\x1b[?1006h", 18);
+    if (c.mouse && mouseOn) writeAll("\x1b[?1000h\x1b[?1006h", 18);
     if (c.bracketedPaste) writeAll("\x1b[?2004h", 8);
     if (c.focusEvents) writeAll("\x1b[?1004h", 8);
   }
@@ -2195,6 +2196,7 @@ bool App::maybeAutoContinue() {
 void App::startTurnInternal(std::string const& userText, bool autoTurn) {
   if (busy_.exchange(true)) return;
   if (!autoTurn) autoTurnsSinceUser_ = 0;
+  metrics_.beginTurn();
   {
     std::lock_guard lk(bgMutex_);
     // Give the session a stable id before any background task is started, so
@@ -2448,12 +2450,14 @@ bool App::drainEvents(std::vector<StreamEvent>* out) {
       case StreamKind::Delta: {
 std::string safe = stripAnsi(ev.text);
     if (safe.empty()) break;
+    metrics_.onDelta(safe);
     pendingDelta_ += safe;
     beginStream(stAssistant());
     convo_.streamAppend(safe.c_str());
     break;
   }
   case StreamKind::ToolCall: {
+    metrics_.onToolCall(ev.toolName, ev.toolArgs, ev.subagent);
     settleTrajStream();
     if (convo_.streaming()) convo_.endStream();
     std::string who;
@@ -2526,6 +2530,7 @@ std::string safe = stripAnsi(ev.text);
         // already rendered and the next delta starts a fresh one.
         break;
       case StreamKind::Done:
+        metrics_.onDone(snapshotLastChat());
         break;
       case StreamKind::Models: {
         modelFetching_ = false;
@@ -2556,6 +2561,7 @@ std::string safe = stripAnsi(ev.text);
         break;
       }
       case StreamKind::TurnComplete: {
+        metrics_.freeze();
         settleTrajStream();
         if (convo_.streaming()) convo_.endStream();
         {
@@ -2748,6 +2754,11 @@ void App::runCommand(std::string const& line) {
   }
   if (rest == "usage" || rest == "cost") {
     usageOpen_ = true;
+    forceFull_ = true;
+    return;
+  }
+  if (rest == "metrics") {
+    metricsOpen_ = true;
     forceFull_ = true;
     return;
   }
@@ -3008,7 +3019,121 @@ void App::runCommand(std::string const& line) {
   setStatus("unknown command: " + line + "  (/help for list)");
 }
 
+int App::currentPageId() const {
+  if (dialog_.active()) return 8;
+  if (providerOpen_) return 7;
+  if (settingsOpen_) return 6;
+  if (cmdOpen_) return 5;
+  if (metricsOpen_) return 4;
+  if (usageOpen_) return 3;
+  if (trajOpen_) return 2;
+  if (sessOpen_) return 1;
+  return 0;
+}
+
+void App::notePageChange() {
+  int const page = currentPageId();
+  if (page == lastPageId_) return;
+  bool const first = lastPageId_ < 0;
+  lastPageId_ = page;
+  pageAnimating_ = cfg_.animations && !first;
+  pageAnimAt_ = std::chrono::steady_clock::now();
+  forceFull_ = true;
+}
+
+void App::applyTransitionOverlay() {
+  if (!pageAnimating_) return;
+  auto now = std::chrono::steady_clock::now();
+  double p = std::chrono::duration<double, std::milli>(now - pageAnimAt_).count() / 180.0;
+  if (p >= 1.0) {
+    pageAnimating_ = false;
+    return;
+  }
+  // easeOutCubic, quantized to character rows: terminals have no sub-cell
+  // positioning (OpenTUI constraint), and layout itself never animates.
+  double e = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p);
+  int reveal = std::max(1, (int)(e * rows_));
+  tui::Cell blank{};
+  for (int y = reveal; y < rows_; y++)
+    screen_.fill(tui::Rect(0, y, cols_, 1), blank);
+  if (reveal < rows_ && reveal > 0)
+    for (int x = 0; x < cols_; x++) screen_.put(x, reveal, 0x2500, stBarAccent());
+}
+
+void App::handleMouseClick(int x, int y) {
+  // Hit zones are registered during the last render, newest first.
+  for (auto it = hitZones_.rbegin(); it != hitZones_.rend(); ++it) {
+    if (x < it->x || x >= it->x + it->w || y < it->y || y >= it->y + it->h) continue;
+    std::string const& action = it->action;
+    if (action == "close") {
+      if (metricsOpen_) { metricsOpen_ = false; setStatus("metrics closed"); }
+      else if (usageOpen_) { usageOpen_ = false; setStatus("usage closed"); }
+      else if (cmdOpen_) { cmdFilter_ = input_.text(); input_.setText(savedInput_); cmdOpen_ = false; }
+      else if (settingsOpen_) { settingsOpen_ = false; setStatus("settings closed"); }
+      else if (providerOpen_) providerOpen_ = false;
+      else if (trajOpen_) trajOpen_ = false;
+      else if (sessOpen_) sessOpen_ = false;
+      else if (dialog_.active()) { dialog_.close(); if (dialogCb_) dialogCb_(-1); }
+      forceFull_ = true;
+      return;
+    }
+    if (action == "metrics") { metricsOpen_ = true; forceFull_ = true; return; }
+    if (action == "usage") { usageOpen_ = true; forceFull_ = true; return; }
+    if (action == "input") break;
+  }
+  // If no overlay was hit, clicking the input text places the caret there.
+  if (metricsOpen_ || usageOpen_ || settingsOpen_ || providerOpen_ ||
+      sessOpen_ || trajOpen_ || cmdOpen_ || dialog_.active() || asking() || busy_)
+    return;
+  PromptLayout const L = promptLayout();
+  if (L.compact) return;
+  int const promptW = caps_.unicode ? 2 : 2;
+  int const textStart = L.x + 3 + promptW;
+  int const avail = std::max(1, L.w - (textStart - L.x) - 1);
+  int const inputLast = L.padTop + L.inpRows - 1;
+  int const inputTop = inputLast - L.inpRows + 1;
+  if (y < inputTop || y > inputLast) return;
+  std::string const t = input_.text();
+  int row = 0, col = 0;
+  size_t bestOff = t.size();
+  int bestDist = 1 << 30;
+  for (size_t i = 0;;) {
+    size_t con = 0;
+    uint32_t cp = tui::utf8Decode(t.data() + i, t.size() - i, con);
+    int w = std::max(1, tui_ww::wcwidth(cp));
+    if (col + w > avail) { row++; col = 0; }
+    int const ry = std::min(inputLast, inputTop + row);
+    int dist = std::abs(ry - y) * 1000 + std::abs((textStart + col) - x);
+    if (dist < bestDist) { bestDist = dist; bestOff = i; }
+    col += w;
+    i += con;
+    if (i >= t.size()) break;
+  }
+  input_.setCursor((int)bestOff);
+}
+
 void App::handleEvent(tui::Event const& e) {
+  if (e.type == tui::EventType::Mouse && e.mouse.wheel == 0) {
+    mouseX_ = e.mouse.x;
+    mouseY_ = e.mouse.y;
+    if (e.mouse.motion) {
+      std::string hint;
+      for (auto it = hitZones_.rbegin(); it != hitZones_.rend(); ++it)
+        if (mouseX_ >= it->x && mouseX_ < it->x + it->w &&
+            mouseY_ >= it->y && mouseY_ < it->y + it->h) {
+          hint = it->hint;
+          break;
+        }
+      hoverHint_ = hint;
+      return;
+    }
+    if (e.mouse.press) { mouseDown_ = true; return; }
+    if (e.mouse.release && mouseDown_) {
+      mouseDown_ = false;
+      handleMouseClick(mouseX_, mouseY_);
+    }
+    return;
+  }
   if (e.type == tui::EventType::Paste) {
     // bracketed paste: treat as typed text (POSIX). Windows already delivers
     // paste as individual key events, so nothing arrives here.
@@ -3254,6 +3379,14 @@ void App::handleEvent(tui::Event const& e) {
         setStatus("answer the question first");
       } else {
         openCommandPalette();
+      }
+      return;
+    }
+    if (metricsOpen_) {
+      if (e.ch == tui::KeyEscape) {
+        metricsOpen_ = false;
+        forceFull_ = true;
+        setStatus("metrics closed");
       }
       return;
     }
@@ -3685,7 +3818,8 @@ void App::renderTrajectory() {
 
   tui::platform::hideCursor();
   drawModal();
-  renderer_.frame(out_, screen_);
+    applyTransitionOverlay();
+    renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
 }
@@ -4118,7 +4252,8 @@ void App::renderSessions() {
 
   tui::platform::hideCursor();
   drawModal();
-  renderer_.frame(out_, screen_);
+    applyTransitionOverlay();
+    renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
   if (sessRenaming_) {
@@ -4281,13 +4416,66 @@ void App::renderUsage() {
   // footer
   int fy = rows_ - 1;
   if (fy >= 0) {
-    std::string hints = "Esc close  \xC2\xB7  /settings 调价格/预算  \xC2\xB7  /stats 一行进对话";
+    std::string hints = "Esc / 点击任意处关闭  \xC2\xB7  /settings 调价格/预算";
     tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
   }
+  hitZones_.push_back({0, 0, cols_, rows_, "close", "点击关闭"});
 
   tui::platform::hideCursor();
   drawModal();
-  renderer_.frame(out_, screen_);
+    applyTransitionOverlay();
+    renderer_.frame(out_, screen_);
+  tui::platform::writeAll(out_.data(), out_.size());
+  tui::platform::flush();
+}
+
+void App::renderMetrics() {
+  overlayChrome(" \xE2\x9A\xA1 turn metrics", "  /metrics  \xC2\xB7  Esc or click close");
+
+  int const y0 = 4;
+  double live = metrics_.liveTps();
+  double avg = metrics_.avgTps();
+  double peak = metrics_.peakTps();
+  char buf[128];
+  std::snprintf(buf, sizeof buf, "%.1f tok/s", metrics_.active() && live > 0 ? live : avg);
+  screen_.putText(3, y0, buf, stBarAccent());
+  screen_.putText(3 + displayWidth(buf) + 2, y0,
+                  ("live " + std::to_string((int)live) + "  avg " + std::to_string((int)avg) +
+                   "  peak " + std::to_string((int)peak)).c_str(),
+                  stDim());
+
+  // 20-second bar chart, one column per second (opencode-token-metrics style).
+  auto vals = metrics_.sparkline(20);
+  int peakBar = 1;
+  for (int v : vals) peakBar = std::max(peakBar, v);
+  int const chartTop = y0 + 8;
+  int const chartH = 6;
+  int const chartW = (int)vals.size();
+  for (int i = 0; i < chartW; i++) {
+    int h = (int)std::round(vals[i] * chartH / (double)peakBar);
+    for (int k = 0; k < h; k++)
+      screen_.put(4 + i, chartTop - k, 0x2588,
+                  h >= chartH - 1 ? stBarAccent() : stBarBusy());
+    if (h == 0) screen_.put(4 + i, chartTop, 0x2591, stDim());
+  }
+  screen_.putText(4, chartTop + 2, "每秒生成 token（最近 20 秒）", stHeaderDim());
+
+  int dy = chartTop + 4;
+  std::istringstream iss(metrics_.detailText());
+  std::string line;
+  while (dy < rows_ - 2 && std::getline(iss, line))
+    screen_.putText(3, dy++, line.c_str(), stAssistant());
+
+  int fy = rows_ - 1;
+  if (fy >= 0) {
+    std::string hints = "Esc / 点击任意处关闭  \xC2\xB7  Ctrl+U 会话总用量";
+    tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
+  }
+  hitZones_.push_back({0, 0, cols_, rows_, "close", "点击关闭"});
+  tui::platform::hideCursor();
+  drawModal();
+    applyTransitionOverlay();
+    renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
 }
@@ -4308,7 +4496,7 @@ CmdDef const kCommands[] = {
     {"compact", "压缩上下文(减少 token 用量)", "", false},
     {"model", "切换模型(服务商随分组自动切换) NAME|编号|add|rm|fetch", "", true},
     {"theme", "切换主题 ember|ember-light|terminal|nord|gruvbox|dracula|solarized", "", true},
-    {"mode", "切换运行模式 standard|minimal|ptc|creator", "", true},
+    {"mode", "切换运行模式 coder|office|design|plan|standard|minimal|ptc|creator", "", true},
     {"think", "模型思考强度 auto|none|minimal|low|medium|high|max", "", true},
     {"mcp", "MCP 服务器连接状态", "", false},
     {"ws", "工作区: /ws list|use N|add PATH|rm N|on|off", "", true},
@@ -4317,6 +4505,7 @@ CmdDef const kCommands[] = {
     {"provider", "弹窗配置服务商 base_url / key / 模型", "", false},
     {"settings", "设置(价格/预算/工具开关)", "Ctrl+S", false},
     {"usage", "用量与成本环", "Ctrl+U", false},
+    {"metrics", "本轮 tok/s、工具调用与下一步计划", "", false},
     {"stats", "一行用量统计(写入对话)", "", false},
     {"net", "网络体检:端点连通性/延迟/错误层", "", false},
     {"trajectory", "事件轨迹查看", "Ctrl+T", false},
@@ -4683,7 +4872,8 @@ void App::renderCommandPalette() {
   }
 
   drawModal();
-  renderer_.frame(out_, screen_);
+    applyTransitionOverlay();
+    renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
 }
@@ -4758,6 +4948,7 @@ void App::drawCommandSuggest() {
 
 void App::render() {
   frame_++;
+  hitZones_.clear();
   // Layout is needed for the frame signature too: home vs. session changes the
   // prompt position entirely and must trigger a clean repaint.
   PromptLayout const L = promptLayout();
@@ -4767,7 +4958,8 @@ void App::render() {
   uint32_t sig = (uint32_t)(sessOpen_ | (trajOpen_ << 1) | (usageOpen_ << 2) |
                              (settingsOpen_ << 3) | (providerOpen_ << 4) | (asking() << 5) |
                             ((uint32_t)L.inpRows << 6) | (cmdOpen_ << 9) |
-                            ((uint32_t)L.home << 10) | ((uint32_t)L.compact << 11));
+                            ((uint32_t)L.home << 10) | ((uint32_t)L.compact << 11) |
+                            (metricsOpen_ << 12));
   sig = sig * 100003 + (uint32_t)cols_ * 9511 + (uint32_t)rows_;
   // The prompt metadata carries the session title, model and thinking level,
   // so a switch or /model change has to force a full repaint of those cells.
@@ -4780,6 +4972,7 @@ void App::render() {
     forceFull_ = true;
     lastLayoutSig_ = sig;
   }
+  notePageChange();
   if (forceFull_) {
     screen_.clearAll();
     forceFull_ = false;
@@ -4807,6 +5000,12 @@ void App::render() {
   // ---- usage page (full-screen overlay) ------------------------------------
   if (usageOpen_) {
     renderUsage();
+    return;
+  }
+
+  // ---- per-turn metrics page -----------------------------------------------
+  if (metricsOpen_) {
+    renderMetrics();
     return;
   }
 
@@ -4840,10 +5039,12 @@ void App::render() {
     if (fy >= 0) {
       std::string hints = "\xE2\x86\x91\xE2\x86\x93 move  Enter edit/toggle  Tab next  Ctrl+S save  Esc close";
       tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
+      hitZones_.push_back({0, fy, cols_, 1, "close", "点击关闭"});
     }
 
     tui::platform::hideCursor();
     drawModal();
+      applyTransitionOverlay();
     renderer_.frame(out_, screen_);
     tui::platform::writeAll(out_.data(), out_.size());
     tui::platform::flush();
@@ -4908,6 +5109,9 @@ void App::render() {
   // grows upward from the metadata row as the wrapped text needs more lines.
   int const inputLast = L.padTop + L.inpRows - 1;
   input_.setBox(tui::Rect(textX, inputLast, textW, L.inpRows));
+  if (!L.compact)
+    hitZones_.push_back({textX, inputLast - L.inpRows + 1, textW, L.inpRows,
+                         "input", "点击定位输入光标"});
 
   // The prompt's hint line: the pending question wins, then opencode's
   // placeholder. Shared by both layouts so the compact terminal is not left
@@ -4968,11 +5172,22 @@ void App::render() {
     seg("\xE2\x96\x8C ember", tui::Style::plain().fg(cAgent()).bg(cBgPrompt()).attr(tui::AttrBold, true));
     seg(" \xC2\xB7 ", stPromptDim());
     seg(cfg_.model, stPromptCard());
+    // Per-turn live HUD (tok/s, tokens, tools, next plan) takes priority over
+    // static chrome: drop the provider label and think tag while it is shown.
+    std::string hud = metrics_.hudLine(std::max(0, room - 2));
     std::string prov = providerLabel();
-    if (!prov.empty()) seg(" " + prov, stPromptDim());
-    if (!thinkTag.empty())
+    if (!prov.empty() && hud.empty()) seg(" " + prov, stPromptDim());
+    if (!thinkTag.empty() && (hud.empty() || room > 70))
       seg(thinkTag, tui::Style::plain().fg(cInfo()).bg(cBgPrompt()).attr(tui::AttrBold, true));
     if (cfg_.jsonMode) seg(" [json]", stPromptDim());
+    if (!hud.empty()) {
+      int const hudX = mx + 2;
+      seg("  ", stPromptDim());
+      int const hudW = displayWidth(hud);
+      seg(hud, tui::Style::plain().fg(cGold()).bg(cBgPrompt()).attr(tui::AttrBold, true));
+      if (!L.compact && hudW > 0)
+        hitZones_.push_back({hudX, L.metaY, hudW, 1, "metrics", "点击查看本轮指标"});
+    }
     seg(ctxTag, stPromptDim());
 
     // Signal has no bottom card edge: the metadata row and footer below the
@@ -4981,9 +5196,11 @@ void App::render() {
     // Footer: location or transient status on the left, build tag on the right.
     if (L.footerY >= 0 && L.footerY < rows_) {
       std::string left = status;
+      if (left.empty() && !hoverHint_.empty()) left = hoverHint_;
       if (left.empty() && busy_) {
         std::string glyph;
-        if (uni) {
+        if (!cfg_.animations) glyph = "●";
+        else if (uni) {
           static char const* frames[] = {"\xE2\xA0\x8B", "\xE2\xA0\x99", "\xE2\xA0\xB9",
                                          "\xE2\xA0\xB8", "\xE2\xA0\xBC", "\xE2\xA0\xB4",
                                          "\xE2\xA0\xA6", "\xE2\xA0\xA7"};
@@ -5000,9 +5217,17 @@ void App::render() {
       int const rightW = (int)displayWidth(buildTag());
       int maxLeft = L.w - rightW - 2;
       if (maxLeft < 4) maxLeft = 4;
-      screen_.putText(L.x, L.footerY, trimDisplay(left, maxLeft).c_str(), stDim());
-      if (rightW + 1 < L.w)
+      std::string leftVis = trimDisplay(left, maxLeft);
+      screen_.putText(L.x, L.footerY, leftVis.c_str(), stDim());
+      if (!L.compact)
+        hitZones_.push_back({L.x, L.footerY, displayWidth(leftVis), 1,
+                             "usage", "点击查看会话用量"});
+      if (rightW + 1 < L.w) {
         screen_.putText(L.x + L.w - rightW, L.footerY, buildTag().c_str(), stDim());
+        if (!L.compact)
+          hitZones_.push_back({L.x + L.w - rightW, L.footerY, rightW, 1,
+                               "metrics", "点击查看本轮指标"});
+      }
     }
     drawCommandSuggest();
   }
@@ -5010,7 +5235,8 @@ void App::render() {
 
   tui::platform::hideCursor();
   drawModal();
-  renderer_.frame(out_, screen_);
+    applyTransitionOverlay();
+    renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
   // Park the terminal cursor on the input line, then reveal it. Painting a
@@ -5066,7 +5292,8 @@ int App::run() {
   caps_ = tui::detectCapabilities();
   renderer_ = tui::Renderer(caps_);
   tui::platform::enterAlternateScreen();
-  enableModes(caps_);
+  enableModes(caps_, cfg_.mouse);
+  parser_.setMouseEnabled(cfg_.mouse);
 
   tui::platform::getSize(cols_, rows_);
   resize(cols_, rows_);
@@ -5099,7 +5326,7 @@ int App::run() {
     if (now - lastFrame < frameInterval) return;
     bool busyWas = busy_;
     bool hadEvents = drainEvents();
-    bool animating = busy_ || busyWas;
+    bool animating = busy_ || busyWas || pageAnimating_;
     // forceFull_ is set by a resize: the terminal changed shape and the old
     // cells no longer describe the window, so repaint even when no event woke
     // the loop (POSIX delivers SIGWINCH, which is not an input event).
@@ -5119,7 +5346,7 @@ int App::run() {
       uint8_t buf[2048];
       // Long idle timeout when there is nothing to animate, short when busy so
       // the spinner and streaming tail repaint at ~60fps.
-      int idleMs = busy_ ? 16 : 100;
+      int idleMs = (busy_ || pageAnimating_) ? 16 : 100;
       int n = tui::platform::readInput(buf, sizeof buf, idleMs);
       if (n > 0) {
         parser_.feed(buf, (size_t)n);
@@ -5213,13 +5440,13 @@ int App::run() {
     using tui::platform::writeAll;
     if (caps_.ansi) {
 #ifndef _WIN32
-      if (caps_.mouse) writeAll("\x1b[?1000l\x1b[?1002l\x1b[?1006l", 24);
+      if (caps_.mouse && cfg_.mouse) writeAll("\x1b[?1000l\x1b[?1002l\x1b[?1006l", 24);
       if (caps_.bracketedPaste) writeAll("\x1b[?2004l", 8);
       if (caps_.focusEvents) writeAll("\x1b[?1004l", 8);
 #else
       char const* wt = std::getenv("WT_SESSION");
       if (wt && *wt && caps_.mouse) {
-        writeAll("\x1b[?1000l\x1b[?1006l", 18);
+        if (cfg_.mouse) writeAll("\x1b[?1000l\x1b[?1006l", 18);
         writeAll("\x1b[?2004l", 8);
       }
 #endif

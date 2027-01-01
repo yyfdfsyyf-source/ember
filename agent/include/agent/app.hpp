@@ -1,6 +1,7 @@
 #pragma once
 #include "agent/client.hpp"
 #include "agent/context.hpp"
+#include "agent/metrics.hpp"
 #include "agent/thinking.hpp"
 #include "agent/tools.hpp"
 #include "agent/plugins.hpp"
@@ -107,6 +108,8 @@ struct AppConfig {
   // model can continue. `autoContinueMax` caps consecutive auto turns until
   // the user speaks again (0/off waits for the next user message instead).
   bool autoContinueBackground = true;
+  bool animations = true;      // page transitions & spinner motion (TUI only)
+  bool mouse = true;           // SGR mouse capture & click hit-testing
   int autoContinueMax = 3;
   bool tokenSummary = false;    // print a token ledger line at exit
   // Cost estimation for the usage view: USD per 1M tokens.
@@ -183,6 +186,7 @@ class App {
                   std::function<void(int)> onResult, int defaultBtn = 0);
   void drawModal();  // topmost layer: confirm dialog, else provider popup
   void renderUsage();
+  void renderMetrics();
   void printHelp(bool firstRun);  // first-run guide / /help listing
   void printWelcome();            // legacy card (kept for callers/tests)
   // opencode-style layout: the prompt card + footer pinned to the bottom, the
@@ -360,6 +364,28 @@ class App {
   std::string curSessId_;        // active session id (empty = none yet)
   std::string curSessTitle_;     // cached title of the active session
   bool usageOpen_ = false;  // usage overlay (rings + session summary)
+  bool metricsOpen_ = false;  // per-turn metrics overlay (tok/s, tools, next plan)
+  TurnMetrics metrics_;       // live per-turn metrics for the HUD
+
+  // Mouse hit-testing: zones are registered during render, resolved on click.
+  struct HitZone {
+    int x = 0, y = 0, w = 0, h = 1;
+    std::string action;
+    std::string hint;
+  };
+  std::vector<HitZone> hitZones_;
+  std::string hoverHint_;
+  int mouseX_ = -1, mouseY_ = -1;
+  bool mouseDown_ = false;
+
+  // Page transition animation + mouse hit dispatch (TUI).
+  int currentPageId() const;
+  void notePageChange();
+  void applyTransitionOverlay();
+  void handleMouseClick(int x, int y);
+  int lastPageId_ = -1;
+  std::chrono::steady_clock::time_point pageAnimAt_{};
+  bool pageAnimating_ = false;
   std::string pendingReasoning_;  // assembled stream blocks, flushed per event
   std::string pendingDelta_;
 

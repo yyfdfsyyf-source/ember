@@ -194,6 +194,10 @@ bool loadSettingsFile(std::string const& path, AppConfig& cfg) {
     cfg.autoContinueBackground = v->asBool(cfg.autoContinueBackground);
   if ((v = root.get("auto_continue_max")) && (v->type == mini::Value::Int || v->type == mini::Value::Double))
     cfg.autoContinueMax = (int)v->asInt((int64_t)cfg.autoContinueMax);
+  if ((v = root.get("animations")) && (v->type == mini::Value::Bool || v->type == mini::Value::Int))
+    cfg.animations = v->asBool(cfg.animations);
+  if ((v = root.get("mouse")) && (v->type == mini::Value::Bool || v->type == mini::Value::Int))
+    cfg.mouse = v->asBool(cfg.mouse);
   if ((v = root.get("rules_path")) && v->type == mini::Value::String) cfg.rulesPath = v->s;
   if ((v = root.get("session_dir")) && v->type == mini::Value::String) cfg.sessionDir = v->s;
   if ((v = root.get("json_mode")) && (v->type == mini::Value::Bool || v->type == mini::Value::Int))
@@ -335,6 +339,8 @@ bool saveSettingsFile(std::string const& path, AppConfig const& cfg) {
   root.set("prune_before_send", mini::Value::makeBool(cfg.pruneBeforeSend));
   root.set("auto_continue", mini::Value::makeBool(cfg.autoContinueBackground));
   root.set("auto_continue_max", mini::Value::makeInt((int64_t)cfg.autoContinueMax));
+  root.set("animations", mini::Value::makeBool(cfg.animations));
+  root.set("mouse", mini::Value::makeBool(cfg.mouse));
   if (!cfg.rulesPath.empty()) root.set("rules_path", mini::Value::makeString(cfg.rulesPath));
   if (!cfg.sessionDir.empty()) root.set("session_dir", mini::Value::makeString(cfg.sessionDir));
   root.set("json_mode", mini::Value::makeBool(cfg.jsonMode));
@@ -545,6 +551,22 @@ std::vector<tui::Field> buildSettingsFields(AppConfig const& cfg,
   fields.push_back(f);
 
   f = tui::Field{};
+  f.label = "page animations";
+  f.tag = "animations";
+  f.kind = tui::FieldKind::Toggle;
+  f.value = cfg.animations ? "1" : "0";
+  f.hint = "slide-in transition when switching pages";
+  fields.push_back(f);
+
+  f = tui::Field{};
+  f.label = "mouse support";
+  f.tag = "mouse";
+  f.kind = tui::FieldKind::Toggle;
+  f.value = cfg.mouse ? "1" : "0";
+  f.hint = "click / hover / wheel (off restores terminal selection)";
+  fields.push_back(f);
+
+  f = tui::Field{};
   f.label = "json mode";
   f.tag = "json_mode";
   f.kind = tui::FieldKind::Toggle;
@@ -677,6 +699,10 @@ void applySettingsFields(AppConfig& cfg, std::vector<tui::Field> const& fields,
       char* end = nullptr;
       long long n = std::strtoll(f.value.c_str(), &end, 10);
       if (end && *end == '\0' && n >= 0) cfg.autoContinueMax = (int)n;
+    } else if (f.tag == "animations") {
+      cfg.animations = (f.value == "1");
+    } else if (f.tag == "mouse") {
+      cfg.mouse = (f.value == "1");
     } else if (f.tag == "json_mode") {
       cfg.jsonMode = (f.value == "1");
     } else if (f.tag == "shell_enabled") {

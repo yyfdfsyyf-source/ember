@@ -163,8 +163,8 @@ void InputParser::feed(uint8_t const* data, size_t n) {
           // final byte
           buf_.push_back((char)b);
           // SGR (ignore), Cursor position report, DSR, etc.
-          if (b == 'm' && sgr_) { parseSgrMouse(); st_ = St::Text; break; }
-          if (b == 'M' && sgr_) { parseSgrMouse(); st_ = St::Text; break; }
+          if (b == 'm' && sgr_) { parseSgrMouse(true); st_ = St::Text; break; }
+          if (b == 'M' && sgr_) { parseSgrMouse(false); st_ = St::Text; break; }
           if (b == 'm' || b == 'R' || b == 'n') { st_ = St::Text; break; }
           if (b == 'M') {
             // Without the '<' prefix this is X10 encoding: three more bytes
@@ -357,13 +357,18 @@ void InputParser::decodeKitty(int code, int mod) {
   }
 }
 
-void InputParser::parseSgrMouse() {
+void InputParser::parseSgrMouse(bool release) {
+  if (!mouseEnabled_) return;
   // xterm SGR: ESC[<btn;x;yM (press/drag) / ESC[<btn;x;ym (release).
   // The 32 bit is a *flag*, not a prefix: the old code subtracted it
   // unconditionally, which turned every plain left-press (btn 0 -> -32, whose
   // 0x40 bit is set) into a fake wheel-up. It only looked right on Windows
   // because translateMouse() there added 32 to everything.
-  emitMouse(params_[0], params_[1] - 1, params_[2] - 1);
+  int raw = params_[0];
+  // SGR encodes release in the final byte ('m'), not in the button code.
+  // emitMouse uses the X10 convention where low bits == 3 means release.
+  if (release && !(raw & 0x40)) raw = (raw & ~3) | 3;
+  emitMouse(raw, params_[1] - 1, params_[2] - 1);
 }
 
 void InputParser::emitMouse(int raw, int x, int y) {

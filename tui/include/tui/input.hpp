@@ -132,7 +132,7 @@ class InputParser {
   void dispatchCsi();
   void dispatchSs3();
   void decodeKitty(int code, int mod);
-  void parseSgrMouse();
+  void parseSgrMouse(bool release);
   // Shared mouse-event builder from an SGR/X10 button code + 1-based coords.
   void emitMouse(int raw, int x, int y);
 

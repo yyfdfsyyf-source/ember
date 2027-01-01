@@ -1,4 +1,5 @@
 #include "agent/usage.hpp"
+#include "agent/metrics.hpp"
 #include <cstdio>
 #include <mutex>
 
@@ -34,6 +35,7 @@ void recordChat(int64_t llmMs, int64_t firstTokenMs, int64_t promptTokens,
   gU.promptTokens += promptTokens;
   gU.completionTokens += completionTokens;
   gU.cachedTokens += cachedTokens;
+  noteLastChat({llmMs, firstTokenMs, promptTokens, completionTokens, cachedTokens});
 }
 
 void resetUsage() {

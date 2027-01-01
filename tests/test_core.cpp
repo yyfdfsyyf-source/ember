@@ -111,6 +111,13 @@ static void test_input() {
   // (-32 & 0x40) -> a wheel-up, i.e. every left click scrolled the view.
   CHECK(ev.mouse.wheel == 0 && !ev.mouse.motion);
 
+  // SGR release uses final 'm' with button 0 (X10 uses button 3 instead).
+  seq = "\x1b[<0;4;5m";
+  p.feed((uint8_t const*)seq, strlen(seq));
+  CHECK(p.next(ev) && ev.type == tui::EventType::Mouse);
+  CHECK(ev.mouse.release && ev.mouse.buttons == 0 && !ev.mouse.press && ev.mouse.wheel == 0);
+  CHECK(ev.mouse.x == 3 && ev.mouse.y == 4);
+
   // Left drag: bit 32 set, still button 0, still not a wheel.
   seq = "\x1b[<32;4;5M";
   p.feed((uint8_t const*)seq, strlen(seq));

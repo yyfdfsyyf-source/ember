@@ -56,6 +56,7 @@ add_library(agent_core STATIC
   agent/src/settings.cpp
   agent/src/trajectory.cpp
   agent/src/usage.cpp
+  agent/src/metrics.cpp
   agent/src/cache.cpp
   agent/src/prompts.cpp
 )

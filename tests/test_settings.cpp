@@ -46,6 +46,8 @@ static void test_roundtrip() {
   cfg.workspaceGuard = false;
   cfg.thinking = "high";
   cfg.thinkingStyle = "enable_thinking";
+  cfg.animations = false;
+  cfg.mouse = false;
   cfg.plugins = {"git:https://example.com/acme.git", "C:/plg"};
   agent::ProviderConfig p1, p2;
   p1.name = "svc"; p1.baseUrl = "https://svc.example/v1"; p1.apiKey = "k1";

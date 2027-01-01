@@ -1,5 +1,6 @@
 // Session usage stats: recording, formatting, and the one-line summary.
 #include "agent/usage.hpp"
+#include "agent/metrics.hpp"
 #include <cstdio>
 #include <string>
 
@@ -95,6 +96,38 @@ static void test_cost_and_cache() {
   CHECK(agent::estimateCostUsd(empty, 1, 1) == 0.0);
 }
 
+
+static void test_turn_metrics() {
+  agent::TurnMetrics m;
+  CHECK(!m.active());
+  CHECK(m.hudLine(100).empty());
+  m.beginTurn();
+  CHECK(m.active());
+  CHECK(m.toolCalls() == 0);
+  CHECK(m.nextPlan() == "思考中");
+  m.onDelta(std::string(400, 'a'));  // ~100 tokens
+  CHECK(m.completionTokens() == 0);  // heuristic only until Done calibrates
+  CHECK(m.liveTps() > 0);
+  CHECK(m.sparkline(8).size() == 8);
+  CHECK(m.hudLine(100).find("tok/s") != std::string::npos);
+  m.onToolCall("todowrite", "{\"todos\":[{\"content\":\"fix parser\",\"status\":\"in_progress\"}]}");
+  CHECK(m.toolCalls() == 1);
+  CHECK(m.nextPlan().find("fix parser") != std::string::npos);
+  m.onToolCall("shell_exec", "{\"command\":\"ls -la\"}");
+  CHECK(m.toolCalls() == 2);
+  CHECK(m.nextPlan().find("ls -la") != std::string::npos);
+  m.onDone({1000, 200, 500, 120, 100});
+  CHECK(m.completionTokens() == 120);
+  CHECK(m.promptTokens() == 500);
+  CHECK(m.avgTps() > 0);
+  CHECK(m.peakTps() >= m.avgTps());
+  CHECK(m.detailText().find("下一步计划") != std::string::npos);
+  m.freeze();
+  CHECK(!m.active());
+  CHECK(m.liveTps() == 0.0);  // frozen panel keeps avg, live resets
+  CHECK(m.avgTps() > 0);
+}
+
 int main() {
   std::fprintf(stderr, "step1: duration\n");
   test_format_duration();
@@ -106,6 +139,8 @@ int main() {
   test_record_accumulate();
   std::fprintf(stderr, "step5: cost + cache\n");
   test_cost_and_cache();
+  std::fprintf(stderr, "step6: turn metrics\n");
+  test_turn_metrics();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }
