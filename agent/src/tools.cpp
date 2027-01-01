@@ -1715,6 +1715,9 @@ std::function<std::string(std::string const&)> g_askUserFn;
 std::mutex g_subagentMutex;
 std::function<std::string(std::string const&, std::string const&)> g_subagentFn;
 
+std::mutex g_subagentEventMutex;
+std::function<void(StreamEvent const&, int)> g_subagentEventFn;
+
 std::mutex g_subagentParallelMutex;
 std::function<std::string(std::string const&)> g_subagentParallelFn;
 
@@ -1758,6 +1761,21 @@ void setSubagentCallback(
   g_subagentFn = std::move(fn);
 }
 
+void setSubagentEventCallback(
+    std::function<void(StreamEvent const&, int)> fn) {
+  std::lock_guard lk(g_subagentEventMutex);
+  g_subagentEventFn = std::move(fn);
+}
+
+void mirrorSubagentEvent(StreamEvent const& ev, int id) {
+  std::function<void(StreamEvent const&, int)> fn;
+  {
+    std::lock_guard lk(g_subagentEventMutex);
+    fn = g_subagentEventFn;
+  }
+  if (fn) fn(ev, id);
+}
+
 std::string toolSubagent(std::string const& argsJson) {
   mini::Value args;
   if (!mini::tryParse(argsJson, args)) return gsErr("arguments must be a JSON object");
@@ -1771,6 +1789,15 @@ std::string toolSubagent(std::string const& argsJson) {
   }
   if (!fn) return gsErr("subagent is unavailable in non-interactive mode");
   std::string result = fn(description, prompt);
+  // Surface a failed delegation as a failed tool call: wrapping the error
+  // inside {"ok":true,"result":"..."} would read as success to the caller.
+  mini::Value inner;
+  if (mini::tryParse(result, inner) && inner.type == mini::Value::Object) {
+    bool bad = false;
+    if (mini::Value const* o = inner.get("ok")) bad = !o->asBool(true);
+    if (!bad && inner.has("error")) bad = true;
+    if (bad) return result;
+  }
   mini::Value o = mini::Value::makeObject();
   o.set("ok", mini::Value::makeBool(true));
   o.set("result", mini::Value::makeString(result));

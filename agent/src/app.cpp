@@ -781,6 +781,11 @@ App::~App() {
   // captures `this`, so stop them (and reap child processes) before teardown.
   backgroundRunner().setNotifier(nullptr);
   backgroundRunner().shutdown();
+  // Same for the delegation callbacks: they capture `this` and are process
+  // globals, so a second App in the same process must not reach a dead one.
+  setSubagentEventCallback(nullptr);
+  setSubagentCallback(nullptr);
+  setSubagentParallelCallback(nullptr);
 }
 
 bool App::init(AppConfig const& cfg) {
@@ -826,6 +831,14 @@ bool App::init(AppConfig const& cfg) {
   });
   setSubagentParallelCallback([this](std::string const& tasksJson) {
     return runSubagentsParallel(tasksJson);
+  });
+  // Mirror sub-agent tool activity into the main event queue (TUI/serve/
+  // trajectory all consume from there). pushEvent is mutex-guarded, so the
+  // parallel worker threads are safe.
+  setSubagentEventCallback([this](StreamEvent const& ev, int id) {
+    StreamEvent copy = ev;
+    copy.subagent = id;
+    pushEvent(copy);
   });
   // Creator-mode introspection tools (advertised/run only in creator mode).
   tools_.add({.name = "list_tools",
@@ -1130,7 +1143,8 @@ bool App::asking() const {
 }
 
 std::string App::runSubagent(std::string const& description, std::string const& prompt,
-                             int maxToolLoops) {
+                             int maxToolLoops, int subagentId) {
+  if (maxToolLoops < 1) maxToolLoops = 1;
   // Own Client per sub-agent: parallel sub-agents must not share request state.
   agent::Client c;
   c.configure(cfg_.baseUrl, cfg_.apiKey);
@@ -1144,14 +1158,19 @@ std::string App::runSubagent(std::string const& description, std::string const& 
   opts.prune = cfg_.pruneBeforeSend;
   opts.cancel = cancelFlag_;  // propagate cancellation from the parent turn
   applyThinking(opts);
+  // Same ending contract as the main turn: the finish tool ends the work. A
+  // plain-text reply is nudged back by the loop policy, so asking for plain
+  // text here (the old wording) only wasted a round trip per sub-agent.
   opts.systemPrompt =
       "You are a subagent completing a delegated task" +
       (description.empty() ? std::string(".")
                            : " (\"" + description + "\").") +
       " Work toward the goal independently: you have your own conversation and "
-      "context budget, do not rely on the main session's history. Use the available "
-      "tools; when done, reply with the final answer as plain text and make no more "
-      "tool calls.";
+      "context budget, do not rely on the main session's history. Use the "
+      "available tools to do the work; your tool calls and their results are "
+      "mirrored to the user, so prefer clear commands over silent guessing. When "
+      "the task is complete (or truly blocked), call the finish tool with a "
+      "short summary of the outcome.";
   opts.systemPrompt += workspaceNote();
   std::vector<std::string> subset = tools_.enabledNames();
   // No nesting: sub-agents cannot spawn further sub-agents, and asking the user
@@ -1160,6 +1179,11 @@ std::string App::runSubagent(std::string const& description, std::string const& 
   subset.erase(std::remove(subset.begin(), subset.end(), "subagent_parallel"), subset.end());
   subset.erase(std::remove(subset.begin(), subset.end(), "ask_user"), subset.end());
   opts.toolsJson = tools_.toolsJson(subset);
+  // Same in-turn compaction as the main turn (including the 2x emergency
+  // channel): a long-running sub-agent must not lose its context window
+  // halfway just because its final compaction only runs at the end.
+  TurnLoopPolicy pol;
+  pol.compactBudgetTokens = cfg_.budgetTokens;
   // Runs on the worker thread (the main agent is parked waiting for this tool).
   int rc = 0;
   try {
@@ -1168,7 +1192,13 @@ std::string App::runSubagent(std::string const& description, std::string const& 
         [this](std::string const& name, std::string const& argsJson) {
           return execTool(name, argsJson);
         },
-        [](StreamEvent const&) {}, maxToolLoops);
+        [subagentId](StreamEvent const& ev) {
+          // Mirror tool activity to the main conversation so the user can see
+          // what a delegated worker is doing (deltas stay private to it).
+          if (ev.kind == StreamKind::ToolCall || ev.kind == StreamKind::ToolResult)
+            mirrorSubagentEvent(ev, subagentId);
+        },
+        maxToolLoops, pol);
   } catch (std::exception const& e) {
     mini::Value o = mini::Value::makeObject();
     o.set("ok", mini::Value::makeBool(false));
@@ -1200,9 +1230,12 @@ std::string App::runSubagent(std::string const& description, std::string const& 
     } catch (...) {
     }
   }
-  // The final assistant message without tool calls is the answer.
+  // The final assistant message without tool calls is the answer. When the
+  // sub-agent ended via the finish tool, api.cpp already appended the finish
+  // summary as a plain assistant message, so this picks it up.
   for (auto it = child.rbegin(); it != child.rend(); ++it) {
-    if (it->role == "assistant" && it->toolCalls.empty()) return it->content;
+    if (it->role == "assistant" && it->toolCalls.empty() && !it->content.empty())
+      return it->content;
   }
   return "(no answer)";
 }
@@ -1220,6 +1253,7 @@ std::string App::runSubagentsParallel(std::string const& tasksJson) {
     std::string description;
     std::string prompt;
     int maxLoops = 15;
+    int id = 1;
   };
   std::vector<Item> items;
   for (auto const& t : tasks->arr) {
@@ -1241,6 +1275,9 @@ std::string App::runSubagentsParallel(std::string const& tasksJson) {
   std::atomic<size_t> next{0};
   size_t threads = std::min<size_t>((size_t)maxPar, items.size());
   if (threads < 1) threads = 1;
+  // 1-based ids so mirrored tool events can be attributed per worker; a single
+  // delegation uses id 1 as well.
+  for (size_t i = 0; i < items.size(); i++) items[i].id = (int)(i + 1);
   std::vector<std::thread> pool;
   pool.reserve(threads);
   for (size_t t = 0; t < threads; t++) {
@@ -1250,8 +1287,8 @@ std::string App::runSubagentsParallel(std::string const& tasksJson) {
         if (cancelFlag_ && cancelFlag_->load(std::memory_order_relaxed)) break;
         size_t i = next.fetch_add(1);
         if (i >= items.size()) break;
-        results[i] =
-            runSubagent(items[i].description, items[i].prompt, items[i].maxLoops);
+        results[i] = runSubagent(items[i].description, items[i].prompt,
+                                 items[i].maxLoops, items[i].id);
       }
     });
   }
@@ -1263,6 +1300,16 @@ std::string App::runSubagentsParallel(std::string const& tasksJson) {
     if (!items[i].description.empty())
       one.set("description", mini::Value::makeString(items[i].description));
     one.set("result", mini::Value::makeString(results[i]));
+    // Per-item ok flag: a failed worker must not read as a success.
+    mini::Value ir;
+    if (mini::tryParse(results[i], ir) && ir.type == mini::Value::Object) {
+      bool bad = false;
+      if (mini::Value const* o = ir.get("ok")) bad = !o->asBool(true);
+      if (!bad && ir.has("error")) bad = true;
+      one.set("ok", mini::Value::makeBool(!bad));
+    } else {
+      one.set("ok", mini::Value::makeBool(true));
+    }
     out.arr.push_back(std::move(one));
   }
   mini::Value res = mini::Value::makeObject();
@@ -2409,7 +2456,9 @@ std::string safe = stripAnsi(ev.text);
   case StreamKind::ToolCall: {
     settleTrajStream();
     if (convo_.streaming()) convo_.endStream();
-    convo_.append("   \xE2\x9A\x99 " + stripAnsi(ev.toolName) + " " +
+    std::string who;
+    if (ev.subagent > 0) who = "[subagent " + std::to_string(ev.subagent) + "] ";
+    convo_.append("   \xE2\x9A\x99 " + who + stripAnsi(ev.toolName) + " " +
                       stripAnsi(excerpt(ev.toolArgs, 80)) + "\n",
                   stTool());
     agent::TrajEvent te;
@@ -2417,6 +2466,7 @@ std::string safe = stripAnsi(ev.text);
     te.turn = turnNum_;
     te.toolName = stripAnsi(ev.toolName);
     te.toolArgs = stripAnsi(ev.toolArgs);
+    if (ev.subagent > 0) te.source = "subagent";
     traj_.append(te);
     break;
   }
@@ -2432,13 +2482,16 @@ std::string safe = stripAnsi(ev.text);
           }
         if (blank) res = "[no output]";
         if (res.size() > 4096) res = res.substr(0, 4096) + "\n...[truncated]";
-        convo_.append("    \xE2\x86\xB3 " + excerpt(res, 120) + "\n", stToolResult());
+        std::string who;
+        if (ev.subagent > 0) who = "[subagent " + std::to_string(ev.subagent) + "] ";
+        convo_.append("    \xE2\x86\xB3 " + who + excerpt(res, 120) + "\n", stToolResult());
         agent::TrajEvent te;
         te.kind = ev.toolName == "context" ? agent::TrajKind::ContextNote
                                            : agent::TrajKind::ToolResult;
         te.turn = turnNum_;
         te.toolName = stripAnsi(ev.toolName);
         te.text = res;
+        if (ev.subagent > 0) te.source = "subagent";
         traj_.append(te);
         break;
       }

@@ -75,6 +75,7 @@ struct StreamEvent {
   std::vector<Message> turnMessages;    // TurnComplete: final conversation state
   int errorCode = 0;                    // Error: HTTP status or NetError ordinal
   bool retryable = false;               // Error: caller may retry the request
+  int subagent = 0;                     // >0: event came from sub-agent N (main is 0)
 };
 
 }  // namespace agent

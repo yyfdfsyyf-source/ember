@@ -55,6 +55,7 @@ void serveEmitStreamEvent(StreamEvent const& ev) {
         mini::Value o = serveEvent("tool_call");
         o.set("name", mini::Value::makeString(ev.toolName));
         o.set("args", mini::Value::makeString(ev.toolArgs));
+        if (ev.subagent > 0) o.set("subagent", mini::Value::makeInt(ev.subagent));
         return o;
       }());
       break;
@@ -63,6 +64,7 @@ void serveEmitStreamEvent(StreamEvent const& ev) {
         mini::Value o = serveEvent("tool_result");
         o.set("name", mini::Value::makeString(ev.toolName));
         o.set("result", mini::Value::makeString(ev.toolResult));
+        if (ev.subagent > 0) o.set("subagent", mini::Value::makeInt(ev.subagent));
         return o;
       }());
       break;

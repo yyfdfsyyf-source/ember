@@ -96,6 +96,32 @@ int main() {
     app.cfg_.mode = "standard";
   }
 
+  // --- subagent event mirror: mirrored events reach the host callback -------
+  {
+    int calls = 0, lastId = 0;
+    agent::setSubagentEventCallback([&](agent::StreamEvent const& ev, int id) {
+      if (ev.kind == agent::StreamKind::ToolCall) {
+        calls++;
+        lastId = id;
+      }
+    });
+    agent::StreamEvent ev;
+    ev.kind = agent::StreamKind::ToolCall;
+    ev.toolName = "shell_exec";
+    agent::mirrorSubagentEvent(ev, 3);
+    agent::setSubagentEventCallback(nullptr);
+    agent::mirrorSubagentEvent(ev, 1);  // unset: must be a safe no-op
+    CHECK(calls == 1);
+    CHECK(lastId == 3);
+  }
+
+  // --- offline subagent delegation fails cleanly (unreachable API) ----------
+  {
+    std::string out = app.execTool("subagent", "{\"prompt\":\"count files\"}");
+    CHECK(out.find("\"ok\":false") != std::string::npos);
+    CHECK(out.find("subagent") != std::string::npos);
+  }
+
   // --- plain typing --------------------------------------------------------
   for (char c : std::string("hel"))
     app.handleEvent(key((uint32_t)c));

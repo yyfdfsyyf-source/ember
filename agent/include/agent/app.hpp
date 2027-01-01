@@ -293,7 +293,7 @@ class App {
   // Sub-agents get their own Client (parallel-safe), context compression,
   // and no subagent/ask_user tools (no unbounded nesting).
   std::string runSubagent(std::string const& description, std::string const& prompt,
-                          int maxToolLoops = 0);
+                          int maxToolLoops = 60, int subagentId = 1);
   // Parallel delegation: parses tasksJson, farms each task out to its own
   // thread running runSubagent, returns a JSON array of results.
   std::string runSubagentsParallel(std::string const& tasksJson);

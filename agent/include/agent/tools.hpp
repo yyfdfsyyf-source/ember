@@ -1,5 +1,6 @@
 #pragma once
 #include "minijson.hpp"
+#include "types.hpp"
 #include <atomic>
 #include <functional>
 #include <map>
@@ -176,6 +177,12 @@ std::string toolAskUser(std::string const& argsJson);
 void setSubagentCallback(
     std::function<std::string(std::string const& description, std::string const& prompt)> fn);
 std::string toolSubagent(std::string const& argsJson);
+// Observability: sub-agent tool calls/results are mirrored to the host app so
+// TUI/serve/trajectory can show what a delegated worker is doing. `id` is the
+// sub-agent number (1-based; 0 = main conversation). Not set => no mirroring.
+void setSubagentEventCallback(
+    std::function<void(StreamEvent const& ev, int id)> fn);
+void mirrorSubagentEvent(StreamEvent const& ev, int id);
 // Parallel delegation: takes a JSON array of {description, prompt} tasks,
 // runs up to `max_parallel` subagents on separate threads, returns an array
 // of {description, ok, answer}. Not set => reports it is unavailable.
