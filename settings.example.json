@@ -58,6 +58,8 @@
   "budget": 6000,
   "tool_result_cap": 4096,
   "prune_before_send": true,
+  "auto_continue": true,
+  "auto_continue_max": 3,
   "json_mode": false,
   "shell_enabled": true,
   "cost_in_per_m": 0,

@@ -777,6 +777,10 @@ std::string loadRulesText(std::string const& path) {
 App::~App() {
   busy_ = false;
   if (worker_.joinable()) worker_.join();
+  // Background tasks outlive turns, not the App: their completion callback
+  // captures `this`, so stop them (and reap child processes) before teardown.
+  backgroundRunner().setNotifier(nullptr);
+  backgroundRunner().shutdown();
 }
 
 bool App::init(AppConfig const& cfg) {
@@ -889,7 +893,13 @@ bool App::init(AppConfig const& cfg) {
         ev.text = full;
         pushEvent(ev);
         std::lock_guard lk(bgMutex_);
-        bgNotes_.push_back(full);
+        std::string owner;
+        auto oit = bgOwners_.find(id);
+        if (oit != bgOwners_.end()) owner = oit->second;
+        if (owner.empty() || owner == bgCurrentSession_)
+          bgNotes_.push_back(full);
+        else
+          bgNotesBySession_[owner].push_back(full);
       });
   // Snapshot the always-available tool set; plugin/MCP tools registered below
   // are auto-advertised in makeToolSubset from the start.
@@ -990,6 +1000,10 @@ void App::restoreSession() {
     }
     std::string name = curSessTitle_.empty() ? curSessId_ : curSessTitle_;
     if (curSessId_.empty()) curSessId_ = agent::makeSessionId();
+    {
+      std::lock_guard lk(bgMutex_);
+      bgCurrentSession_ = curSessId_;
+    }
     setStatus("resumed session: " + name);
   }
 }
@@ -1028,7 +1042,11 @@ void App::persistSession(bool force) {
     return;
   }
   // Multi-session dir: place the conversation in its own file.
-  if (curSessId_.empty()) curSessId_ = agent::makeSessionId();
+  if (curSessId_.empty()) {
+    curSessId_ = agent::makeSessionId();
+    std::lock_guard lk(bgMutex_);
+    bgCurrentSession_ = curSessId_;
+  }
   std::string path = cfg_.sessionDir + "/" + curSessId_ + ".json";
   if (!saveSession(path, snapshot, cfg_.model, title)) {
     appendError("failed to save session to " + path);
@@ -1574,6 +1592,15 @@ std::string App::execTool(std::string const& name, std::string const& argsJson) 
     emitPluginEvent(plugins_, "tool.before", std::move(before));
   }
   std::string result = tools_.run(name, argsJson);
+  if (name == "background_start") {
+    // Remember which session owns the task so its completion notice wakes the
+    // right conversation (not whichever session is active when it exits).
+    mini::Value started;
+    if (mini::tryParse(result, started) && started.has("id")) {
+      std::lock_guard lk(bgMutex_);
+      bgOwners_[started.get("id")->asString()] = bgCurrentSession_;
+    }
+  }
   {
     mini::Value after = mini::Value::makeObject();
     after.set("tool", mini::Value::makeString(name));
@@ -2091,12 +2118,46 @@ void App::submit(std::string const& text) {
 }
 
 void App::startTurn(std::string const& userText) {
+  startTurnInternal(userText, false);
+}
+
+bool App::maybeAutoContinue() {
+  if (!cfg_.autoContinueBackground || cfg_.autoContinueMax <= 0) return false;
+  if (busy_.load() || autoTurnsSinceUser_ >= cfg_.autoContinueMax) return false;
+  std::string notes;
+  {
+    std::lock_guard lk(bgMutex_);
+    if (bgNotes_.empty()) return false;
+    for (auto const& n : bgNotes_) notes += n + "\n";
+    bgNotes_.clear();
+  }
+  autoTurnsSinceUser_++;
+  startTurnInternal("后台任务完成通知（自动续跑）：\n" + notes +
+                        "请根据以上结果继续完成用户原来的任务；如果已全部完成，调用 finish "
+                        "简要汇报结果。",
+                    true);
+  return true;
+}
+
+void App::startTurnInternal(std::string const& userText, bool autoTurn) {
   if (busy_.exchange(true)) return;
+  if (!autoTurn) autoTurnsSinceUser_ = 0;
+  {
+    std::lock_guard lk(bgMutex_);
+    // Give the session a stable id before any background task is started, so
+    // its completion notice can be routed back to this exact conversation.
+    if (curSessId_.empty() && !cfg_.sessionDir.empty())
+      curSessId_ = agent::makeSessionId();
+    bgCurrentSession_ = curSessId_;
+  }
   if (convo_.streaming()) convo_.endStream();
   // opencode spaces turns with a blank line; the user turn itself is a raised
   // card with a "┃" rail instead of a "❯" prompt line.
   if (turnNum_ > 0) convo_.append("", stAssistant());
-  appendUserCard(userText);
+  if (autoTurn)
+    convo_.append("  \xE2\xA7\x97 后台任务完成，自动续跑\n", stToolResult());
+  else
+    appendUserCard(userText);
   convo_.append("", stAssistant());
 
   turnNum_++;
@@ -2111,7 +2172,7 @@ void App::startTurn(std::string const& userText) {
     agent::TrajEvent ev;
     ev.kind = agent::TrajKind::UserMessage;
     ev.turn = turnNum_;
-    ev.source = "prompt";
+    ev.source = autoTurn ? "background" : "prompt";
     ev.text = userText;
     traj_.append(ev);
   }
@@ -3715,6 +3776,22 @@ void App::switchSession(int idx) {
   fillConvoFromMessages();
   curSessId_ = s.id;
   curSessTitle_ = s.title;
+  // Pending background-task notices follow their session: stash the ones for
+  // the session we are leaving, restore the target session's.
+  {
+    std::lock_guard lk(bgMutex_);
+    if (!bgCurrentSession_.empty() && !bgNotes_.empty())
+      bgNotesBySession_[bgCurrentSession_].insert(
+          bgNotesBySession_[bgCurrentSession_].end(), bgNotes_.begin(),
+          bgNotes_.end());
+    bgNotes_.clear();
+    auto it = bgNotesBySession_.find(s.id);
+    if (it != bgNotesBySession_.end()) {
+      bgNotes_ = std::move(it->second);
+      bgNotesBySession_.erase(it);
+    }
+    bgCurrentSession_ = s.id;
+  }
   setStatus("switched to session: " + (s.title.empty() ? s.id : s.title));
   closeSessions();
 }
@@ -3755,6 +3832,13 @@ void App::newSessionNow() {
     messages_.clear();
   }
   convo_.clear();
+  {
+    std::lock_guard lk(bgMutex_);
+    if (!bgCurrentSession_.empty() && !bgNotes_.empty())
+      bgNotesBySession_[bgCurrentSession_] = bgNotes_;
+    bgNotes_.clear();
+    bgCurrentSession_.clear();
+  }
   curSessId_.clear();
   curSessTitle_.clear();
   setStatus("new session started");
@@ -3879,8 +3963,16 @@ void App::deleteSelectedSession() {
     convo_.clear();
     curSessId_.clear();
     curSessTitle_.clear();
+    std::lock_guard lk(bgMutex_);
+    bgNotes_.clear();
+    bgNotesBySession_.erase(s.id);
+    bgCurrentSession_.clear();
     setStatus("deleted active session; started a fresh session");
   } else {
+    {
+      std::lock_guard lk(bgMutex_);
+      bgNotesBySession_.erase(s.id);
+    }
     setStatus("deleted session: " + (s.title.empty() ? s.id : s.title));
   }
 }
@@ -4998,6 +5090,9 @@ int App::run() {
       if (nc != cols_ || nr != rows_) resize(nc, nr);
 
       renderDue();
+      // Background task finished while the session is idle: wake the model
+      // with its result instead of waiting for the user to speak again.
+      if (maybeAutoContinue()) renderDue();
     }
   } catch (std::exception const& e) {
     crashMsg = e.what();

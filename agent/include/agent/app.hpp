@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -101,6 +102,12 @@ struct AppConfig {
   std::string thinkingStyle;  // the default connection's wire style; "" = "effort"
   size_t toolResultCap = 4096;  // bytes; tool results longer are truncated (0 = unlimited)
   bool pruneBeforeSend = true;  // drop redundant tool output before each request
+  // Background tasks keep running after a turn ends; when one finishes while
+  // the session is idle, start a follow-up turn carrying its result so the
+  // model can continue. `autoContinueMax` caps consecutive auto turns until
+  // the user speaks again (0/off waits for the next user message instead).
+  bool autoContinueBackground = true;
+  int autoContinueMax = 3;
   bool tokenSummary = false;    // print a token ledger line at exit
   // Cost estimation for the usage view: USD per 1M tokens.
   double costInPerM = 0.15;
@@ -228,6 +235,9 @@ class App {
   void applyThinking(ChatOptions& opts) const;
   void settleTrajStream();  // flush accumulated reasoning/assistant blocks
   void startTurn(std::string const& userText);
+  // Start a follow-up turn for a completed background task when the session is
+  // idle and the auto-continue cap allows it. Returns true when a turn started.
+  bool maybeAutoContinue();
   void pushEvent(StreamEvent const& ev);
   // Returns true when any event was processed. When `out` is non-null it also
   // receives the coalesced events, which --serve serializes instead of drawing.
@@ -411,9 +421,16 @@ class App {
   int askNextId_ = 1;
 
   // Background-task completion notices, injected into the next worker turn so
-  // the model learns a task finished without polling.
+  // the model learns a task finished without polling. A task belongs to the
+  // session that started it: notes for a non-active session wait in
+  // bgNotesBySession_ until that session is switched back to.
   std::mutex bgMutex_;
   std::vector<std::string> bgNotes_;
+  std::map<std::string, std::vector<std::string>> bgNotesBySession_;
+  std::map<std::string, std::string> bgOwners_;  // task id -> session id
+  std::string bgCurrentSession_;                  // guarded by bgMutex_
+  int autoTurnsSinceUser_ = 0;                    // reset by a user-sent turn
+  void startTurnInternal(std::string const& userText, bool autoTurn);
 };
 
 }  // namespace agent

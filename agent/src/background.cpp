@@ -185,6 +185,14 @@ void readerLoop(std::shared_ptr<Task> const& t,
 
 #else  // POSIX
 
+// Kill the task's whole process group (spawnTask calls setpgid), with a direct
+// kill as fallback when the group exists outside our control.
+void killTaskTree(pid_t pid) {
+  if (pid <= 0) return;
+  ::kill(-pid, SIGKILL);
+  ::kill(pid, SIGKILL);
+}
+
 bool spawnTask(std::shared_ptr<Task> const& t) {
   int fds[2];
   if (pipe(fds) != 0) return false;
@@ -195,6 +203,9 @@ bool spawnTask(std::shared_ptr<Task> const& t) {
     return false;
   }
   if (pid == 0) {
+    // Own process group: kill()/shutdown()/timeout must reap the whole tree
+    // (a shell plus the sleep/node/compiler it spawned), not just the shell.
+    setpgid(0, 0);
     dup2(fds[1], STDOUT_FILENO);
     dup2(fds[1], STDERR_FILENO);
     close(fds[0]);
@@ -207,6 +218,7 @@ bool spawnTask(std::shared_ptr<Task> const& t) {
     execl("/bin/sh", "sh", "-c", t->command.c_str(), (char*)nullptr);
     _exit(127);
   }
+  setpgid(pid, pid);  // either child or parent wins the race; ignore failure
   close(fds[1]);
   fcntl(fds[0], F_SETFL, O_NONBLOCK);
   t->pid = pid;
@@ -254,7 +266,7 @@ void readerLoop(std::shared_ptr<Task> const& t,
           t->killed = true;
           t->timedOut = true;
           timedOut = true;
-          if (!reaped) ::kill(t->pid, SIGKILL);
+          if (!reaped) killTaskTree(t->pid);
         }
       }
       if (timedOut) {
@@ -412,7 +424,7 @@ std::string BackgroundRunner::kill(std::string const& id) {
 #ifdef _WIN32
     if (t->process) TerminateProcess(t->process, 1);
 #else
-    if (t->pid > 0) ::kill(t->pid, SIGKILL);
+    killTaskTree(t->pid);
 #endif
   }
   mini::Value o = mini::Value::makeObject();
@@ -469,7 +481,7 @@ void BackgroundRunner::shutdown() {
 #ifdef _WIN32
     if (t->process) TerminateProcess(t->process, 1);
 #else
-    if (t->pid > 0) ::kill(t->pid, SIGKILL);
+    killTaskTree(t->pid);
 #endif
     if (t->reader.joinable()) t->reader.join();
   }

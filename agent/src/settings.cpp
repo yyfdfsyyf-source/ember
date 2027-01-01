@@ -190,6 +190,10 @@ bool loadSettingsFile(std::string const& path, AppConfig& cfg) {
     cfg.toolResultCap = (size_t)v->asInt((int64_t)cfg.toolResultCap);
   if ((v = root.get("prune_before_send")) && (v->type == mini::Value::Bool || v->type == mini::Value::Int))
     cfg.pruneBeforeSend = v->asBool(cfg.pruneBeforeSend);
+  if ((v = root.get("auto_continue")) && (v->type == mini::Value::Bool || v->type == mini::Value::Int))
+    cfg.autoContinueBackground = v->asBool(cfg.autoContinueBackground);
+  if ((v = root.get("auto_continue_max")) && (v->type == mini::Value::Int || v->type == mini::Value::Double))
+    cfg.autoContinueMax = (int)v->asInt((int64_t)cfg.autoContinueMax);
   if ((v = root.get("rules_path")) && v->type == mini::Value::String) cfg.rulesPath = v->s;
   if ((v = root.get("session_dir")) && v->type == mini::Value::String) cfg.sessionDir = v->s;
   if ((v = root.get("json_mode")) && (v->type == mini::Value::Bool || v->type == mini::Value::Int))
@@ -329,6 +333,8 @@ bool saveSettingsFile(std::string const& path, AppConfig const& cfg) {
   root.set("budget", mini::Value::makeInt((int64_t)cfg.budgetTokens));
   root.set("tool_result_cap", mini::Value::makeInt((int64_t)cfg.toolResultCap));
   root.set("prune_before_send", mini::Value::makeBool(cfg.pruneBeforeSend));
+  root.set("auto_continue", mini::Value::makeBool(cfg.autoContinueBackground));
+  root.set("auto_continue_max", mini::Value::makeInt((int64_t)cfg.autoContinueMax));
   if (!cfg.rulesPath.empty()) root.set("rules_path", mini::Value::makeString(cfg.rulesPath));
   if (!cfg.sessionDir.empty()) root.set("session_dir", mini::Value::makeString(cfg.sessionDir));
   root.set("json_mode", mini::Value::makeBool(cfg.jsonMode));
@@ -523,6 +529,22 @@ std::vector<tui::Field> buildSettingsFields(AppConfig const& cfg,
   fields.push_back(f);
 
   f = tui::Field{};
+  f.label = "auto-continue background";
+  f.tag = "auto_continue";
+  f.kind = tui::FieldKind::Toggle;
+  f.value = cfg.autoContinueBackground ? "1" : "0";
+  f.hint = "wake a turn when a background task finishes";
+  fields.push_back(f);
+
+  f = tui::Field{};
+  f.label = "auto-continue max";
+  f.tag = "auto_continue_max";
+  f.kind = tui::FieldKind::Int;
+  f.value = std::to_string(cfg.autoContinueMax);
+  f.hint = "consecutive auto turns before waiting for the user (0 = off)";
+  fields.push_back(f);
+
+  f = tui::Field{};
   f.label = "json mode";
   f.tag = "json_mode";
   f.kind = tui::FieldKind::Toggle;
@@ -649,6 +671,12 @@ void applySettingsFields(AppConfig& cfg, std::vector<tui::Field> const& fields,
       if (end && *end == '\0' && n >= 0) cfg.toolResultCap = (size_t)n;
     } else if (f.tag == "prune_before_send") {
       cfg.pruneBeforeSend = (f.value == "1");
+    } else if (f.tag == "auto_continue") {
+      cfg.autoContinueBackground = (f.value == "1");
+    } else if (f.tag == "auto_continue_max") {
+      char* end = nullptr;
+      long long n = std::strtoll(f.value.c_str(), &end, 10);
+      if (end && *end == '\0' && n >= 0) cfg.autoContinueMax = (int)n;
     } else if (f.tag == "json_mode") {
       cfg.jsonMode = (f.value == "1");
     } else if (f.tag == "shell_enabled") {

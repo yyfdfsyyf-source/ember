@@ -384,6 +384,10 @@ int App::runServe() {
       if (ev.kind == StreamKind::TurnComplete) serveEmitUsage();
     }
 
+    // A background task that finished while this session sat idle wakes the
+    // model with a follow-up turn; the client simply sees a new event stream.
+    if (maybeAutoContinue()) continue;
+
     std::string line;
     bool haveLine = false;
     {
