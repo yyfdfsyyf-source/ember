@@ -282,6 +282,185 @@ void App::renderTrajectory() {
   tui::platform::flush();
 }
 
+// ---- background task workbench --------------------------------------------
+
+void App::openTasks() {
+  tasksOpen_ = true;
+  tasksDetailOpen_ = false;
+  tasksDetailId_.clear();
+  tasksDetailScroll_ = 0;
+  refreshTasks();
+  forceFull_ = true;
+  setStatus("tasks: ↑↓ select · Enter output · k kill · r refresh · Esc close");
+}
+
+void App::refreshTasks() {
+  mini::Value arr = mini::parse(backgroundRunner().list());
+  tasksRows_.clear();
+  tasksRowsNarrow_.clear();
+  tasksIds_.clear();
+  if (arr.type == mini::Value::Array) {
+    for (auto const& e : arr.arr) {
+      auto gs = [&](char const* k) {
+        for (auto const& kv : e.obj)
+          if (kv.first == k && kv.second.type == mini::Value::String) return kv.second.s;
+        return std::string();
+      };
+      auto gb = [&](char const* k) {
+        for (auto const& kv : e.obj)
+          if (kv.first == k && kv.second.type == mini::Value::Bool) return kv.second.b;
+        return false;
+      };
+      auto gi = [&](char const* k) {
+        for (auto const& kv : e.obj)
+          if (kv.first == k && kv.second.type == mini::Value::Int) return (int)kv.second.i;
+        return 0;
+      };
+      std::string state;
+      if (gb("running")) state = "\xE2\x97\x8F running";
+      else if (gb("manual_kill")) state = "\xE2\x9C\x98 killed";
+      else if (gb("timed_out")) state = "\xE2\x8F\xB1 timeout";
+      else state = "\xE2\x9C\x93 done (" + std::to_string(gi("exit_code")) + ")";
+      std::string cmd = gs("command");
+      std::replace(cmd.begin(), cmd.end(), '\n', ' ');
+      std::string id = gs("id");
+      tasksRows_.push_back({id, cmd, state, std::to_string(gi("output_len")) + " B"});
+      tasksRowsNarrow_.push_back({id, state});
+      tasksIds_.push_back(id);
+    }
+  }
+  int sel = tasksTable_.selected();
+  if (tasksIds_.empty()) sel = 0;
+  else if (sel >= (int)tasksIds_.size()) sel = (int)tasksIds_.size() - 1;
+  tasksTable_.setRows(tasksDetailOpen_ ? tasksRowsNarrow_ : tasksRows_);
+  tasksTable_.setSelected(sel);
+  tasksSel_ = sel;
+}
+
+void App::showTaskDetail() {
+  if (tasksIds_.empty() || tasksSel_ < 0 || tasksSel_ >= (int)tasksIds_.size()) return;
+  std::string id = tasksIds_[tasksSel_];
+  mini::Value v = mini::parse(backgroundRunner().peek(id, 32000));
+  std::string out;
+  bool running = false;
+  for (auto const& kv : v.obj) {
+    if (kv.first == "output" && kv.second.type == mini::Value::String) out = kv.second.s;
+    if (kv.first == "running" && kv.second.type == mini::Value::Bool) running = kv.second.b;
+  }
+  if (out.empty()) out = running ? "(no output yet — task is still running)" : "(no output)";
+  int const leftW = std::max(22, std::min(36, cols_ * 2 / 5));
+  int const w = std::max(16, cols_ - leftW - 6);
+  tasksDetail_.clear();
+  tasksDetail_.setWidth(w);
+  tasksDetail_.append(out, stAssistant());
+  tasksDetailScroll_ = 0;
+  tasksDetailId_ = id;
+  tasksDetailOpen_ = true;
+  forceFull_ = true;
+  setStatus("viewing output of " + id + " (Esc to go back)");
+}
+
+void App::killSelectedTask() {
+  if (tasksIds_.empty() || tasksSel_ < 0 || tasksSel_ >= (int)tasksIds_.size()) return;
+  std::string id = tasksIds_[tasksSel_];
+  mini::Value res = mini::parse(backgroundRunner().kill(id));
+  bool killed = false;
+  for (auto const& kv : res.obj)
+    if (kv.first == "killed" && kv.second.type == mini::Value::Bool) killed = kv.second.b;
+  setStatus(killed ? ("background task " + id + " stopped")
+                   : ("background task " + id + " was not running"));
+  refreshTasks();
+  forceFull_ = true;
+}
+
+void App::renderTasks() {
+  overlayChrome(" \xE2\x9A\xA0 tasks", "  Ctrl+B  \xC2\xB7  Esc close");
+  // Register the full-page close zone first; row and hint zones registered
+  // afterwards win on overlap (hit dispatch checks newest first).
+  hitZones_.push_back({0, 1, cols_, rows_ - 1, "close", "点击关闭"});
+
+  refreshTasks();
+  tui::Table::StyleSet ts;
+  ts.header = stHeader();
+  ts.row = stAssistant();
+  ts.selected = tui::Style::plain().fg(cAgent()).attr(tui::AttrBold, true);
+  ts.selectedBg = stCard();
+  ts.separator = stRule();
+  ts.track = stRule();
+  ts.thumb = stBarAccent();
+  if (tasksDetailOpen_) {
+    // Narrow side list: only ID + STATE fit cleanly next to the output pane.
+    tasksTable_.setColumns({
+        {"ID", 10, 0.0, tui::Table::Align::Left},
+        {"STATE", 0, 1.0, tui::Table::Align::Left},
+    });
+  } else {
+    tasksTable_.setColumns({
+        {"ID", 12, 0.0, tui::Table::Align::Left},
+        {"COMMAND", 0, 2.2, tui::Table::Align::Left},
+        {"STATE", 16, 0.0, tui::Table::Align::Left},
+        {"OUTPUT", 9, 0.0, tui::Table::Align::Right},
+    });
+  }
+
+  int const bodyY = 3;
+  int const bodyH = std::max(4, rows_ - 6);
+  if (tasksDetailOpen_) {
+    // Left: compact task list; right: rounded read-only output pane.
+    int const leftW = std::max(22, std::min(36, cols_ * 2 / 5));
+    tui::Rect listBox(1, bodyY, leftW - 1, bodyH);
+    tasksTable_.render(screen_, listBox, ts);
+    hitZones_.push_back({listBox.x, listBox.y + 1, listBox.w, std::max(0, listBox.h - 1),
+                         "tasks-row", "点击选择任务"});
+
+    tui::Rect detail(leftW + 1, bodyY, cols_ - leftW - 2, bodyH);
+    tui::Cell bg{};
+    bg.st = stCard();
+    screen_.fill(detail, bg);
+    tui::drawBorder(screen_, detail, tui::BorderStyle::Rounded, stRule());
+    std::string head = " output " + tasksDetailId_ + " ";
+    screen_.putText(detail.x + 2, detail.y, head.c_str(), stHeader());
+    tui::Rect inner = tui::inset(detail, 1, 2, 1, 2);
+    drawTextView(screen_, inner, tasksDetail_, tasksDetailScroll_, stAssistant());
+    tasksScroll_.setViewport(inner);
+    tasksScroll_.setContentHeight(tasksDetail_.lineCount());
+    tasksScroll_.setOffset(tasksDetailScroll_);
+    tasksScroll_.renderScrollbar(screen_, stRule(), stBarAccent());
+  } else {
+    tui::Rect box(1, bodyY, cols_ - 2, bodyH);
+    tasksTable_.render(screen_, box, ts);
+    hitZones_.push_back({box.x, box.y + 1, box.w, std::max(0, box.h - 1),
+                         "tasks-row", "点击选择任务"});
+    if (tasksIds_.empty()) {
+      screen_.putText(3, bodyY + 3,
+                      "No background tasks yet. Ask the model to run a long command with background_start.",
+                      stDim());
+    }
+  }
+
+  int const fy = rows_ - 1;
+  if (fy >= 0) {
+    std::string hints = tasksDetailOpen_
+                            ? "\xE2\x86\x91\xE2\x86\x93/PgUp/PgDn scroll  Esc back  k kill  r refresh"
+                            : "\xE2\x86\x91\xE2\x86\x93 select  Enter output  k kill  r refresh  Esc close";
+    tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
+    for (char const* act : {"k kill", "r refresh", "Esc back", "Esc close", "Enter output"}) {
+      size_t p = hints.find(act);
+      if (p != std::string::npos)
+        hitZones_.push_back({(int)p, fy, (int)strlen(act), 1,
+                             std::string("tasks-hint:") + act, "点击执行"});
+    }
+  }
+
+  tui::platform::hideCursor();
+  drawModal();
+  drawHoverTooltip();
+  applyTransitionOverlay();
+  renderer_.frame(out_, screen_);
+  tui::platform::writeAll(out_.data(), out_.size());
+  tui::platform::flush();
+}
+
 // ---- multi-session browser ------------------------------------------------
 
 

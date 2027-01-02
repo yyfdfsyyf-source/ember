@@ -387,6 +387,24 @@ class App {
   bool metricsOpen_ = false;  // per-turn metrics overlay (tok/s, tools, next plan)
   TurnMetrics metrics_;       // live per-turn metrics for the HUD
 
+  // Background task workbench (/tasks): inspect output and stop tasks.
+  bool tasksOpen_ = false;
+  bool tasksDetailOpen_ = false;
+  int tasksSel_ = 0;
+  int tasksDetailScroll_ = 0;
+  std::string tasksDetailId_;
+  std::vector<std::string> tasksIds_;
+  std::vector<std::vector<std::string>> tasksRows_;
+  std::vector<std::vector<std::string>> tasksRowsNarrow_;
+  tui::Table tasksTable_;
+  tui::TextView tasksDetail_;
+  tui::ScrollView tasksScroll_;
+  void renderTasks();
+  void refreshTasks();
+  void openTasks();
+  void showTaskDetail();
+  void killSelectedTask();
+
   // Signal Workbench: shared navigation, notifications and data widgets.
   tui::Tabs pageTabs_;
   tui::Tabs trajTabs_;
@@ -419,6 +437,7 @@ class App {
   void drawHoverTooltip();
   void tickToast();
   void flashStatus(std::string const& msg);
+  uint32_t backgroundFingerprint() const;
   // Transient save feedback shown on the settings page's hint bar (the page
   // has no transcript status bar, so a bare Ctrl+S gave zero visible reply).
   std::string settingsFlash_;
@@ -443,6 +462,7 @@ class App {
   // only clear the screen on structural changes (resize / overlay switches).
   bool forceFull_ = true;
   uint32_t lastLayoutSig_ = 0;
+  uint32_t bgStateSig_ = 0;
   std::chrono::steady_clock::time_point lastCtxAt_;
   size_t lastCtxEst_ = 0;
   bool trajDirty_ = true;

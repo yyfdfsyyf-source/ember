@@ -293,7 +293,7 @@ struct PageTabDef {
 };
 PageTabDef const kPageTabs[] = {
     {1, "sessions"}, {2, "trajectory"}, {3, "usage"},
-    {4, "metrics"},  {6, "settings"},
+    {4, "metrics"},  {6, "settings"},  {9, "tasks"},
 };
 }  // namespace
 

@@ -197,6 +197,10 @@ void App::runCommand(std::string const& line) {
     forceFull_ = true;
     return;
   }
+  if (rest == "tasks" || rest == "background") {
+    openTasks();
+    return;
+  }
   if (rest == "plugin" || rest.rfind("plugin ", 0) == 0) {
     if (busy_) {
       setStatus("request in flight; manage plugins when it finishes");
@@ -525,6 +529,7 @@ void App::printHelp(bool firstRun) {
   cmd("  /settings    设置(价格/预算/工具开关)");
   cmd("  /usage       用量与成本环(快捷键 Ctrl+U)    /stats 一行统计");
   cmd("  /net         网络体检(端点连通性/延迟/错误层)");
+  cmd("  /tasks       后台任务(快捷键 Ctrl+B): 输出/终止");
   cmd("  /trajectory  事件轨迹(快捷键 Ctrl+T)");
   cmd("  /sessions    会话列表(快捷键 Ctrl+O)      — 需会话目录");
   cmd("  /save        立即保存会话(--session 文件 / 当前会话)");
@@ -536,7 +541,7 @@ void App::printHelp(bool firstRun) {
   line("  /trajectory   ↔  --trace(别名 /trace 即 CLI 名)");
   line("  /settings     ↔  --config PATH(设置文件;其余 --budget --rules 等见 --help)");
   head("快捷键");
-  line("  Ctrl+T 轨迹 \xC2\xB7 Ctrl+U 用量 \xC2\xB7 Ctrl+O 会话 \xC2\xB7 Ctrl+P 命令面板");
+  line("  Ctrl+T 轨迹 \xC2\xB7 Ctrl+U 用量 \xC2\xB7 Ctrl+O 会话 \xC2\xB7 Ctrl+B 后台任务 \xC2\xB7 Ctrl+P 命令面板");
   line("  / + 前缀自动联想命令,↑↓ 选择 Tab / Enter 补全或执行");
   line("  /model /theme /mode /think 参数同样支持 Tab / ↑↓ 前缀补全");
   line("  PgUp/PgDn 或滚轮滚动 \xC2\xB7 Ctrl+C 退出(请求中再按一次)");

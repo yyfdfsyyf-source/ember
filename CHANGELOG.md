@@ -7,6 +7,30 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.18.0 — /tasks background task workbench
+
+The background runner already had process-tree cleanup, session ownership and
+auto-continue, but the TUI gave no way to see running tasks or their output:
+
+- New `/tasks` page (`Ctrl+B`, also a header tab): `Table` of task ID, command,
+  state (`● running` / `✓ done` / `✘ killed` / `⏱ timeout`) and buffered bytes;
+  `↑↓` select, `Enter` output detail (rounded pane + scrollbar, `esc` back),
+  `k` kill, `r` refresh, wheel and mouse hit zones throughout.
+- Main-page footer shows a clickable `⚙ running/total bg` badge while tasks
+  exist; clicking it opens `/tasks`.
+- Added read-only `BackgroundRunner::peek(id, maxChars)` and `runningCount()`;
+  `list()` now includes `killed` / `manual_kill`. `peek()` never advances the
+  model's `consumed` cursor, so UI inspection cannot steal output from the
+  agent.
+- Fixed idle redraw: background state changes deliver no UI event, so the
+  `/tasks` view and footer badge stayed stale until a keypress. A cheap
+  `backgroundFingerprint()` is now compared on each idle tick and wakes
+  `render()` automatically when a task starts, emits output, ends, or dies.
+
+`test_background` 57/57 (new read-only peek + count checks), `test_controls`
+117/117, 22 core suites + settings 20/20 + HUD/mouse 13/13 + auto mode 13/13
++ tasks pty 9/9 green.
+
 ### 0.17.0 — Signal Workbench: unified TUI design + palette quantization fix
 
 Applied the 0.16.0 widget library to Ember's own interface, turning separate

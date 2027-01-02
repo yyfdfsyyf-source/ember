@@ -73,7 +73,7 @@ struct CmdDef {
   bool needsArg;         // requires a parameter (palette fills the input line)
 };
 extern CmdDef const kCommands[];
-inline constexpr size_t kCommandCount = 23;
+inline constexpr size_t kCommandCount = 24;
 int displayWidth(std::string const& s);
 std::string trimDisplay(std::string s, int max);
 }  // namespace app_detail

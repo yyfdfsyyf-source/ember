@@ -25,10 +25,15 @@ class BackgroundRunner {
   //   {"id","command","running","exit_code","killed","timed_out","output"}
   // or {"error":"unknown background task '<id>'"}.
   std::string status(std::string const& id);
+  // Read-only tail of a task's buffered output. Unlike status(), this never
+  // advances `consumed`, so UI inspection cannot steal output from the model.
+  std::string peek(std::string const& id, size_t maxChars = 16000);
+  // Number of currently running tasks (cheap snapshot for UI indicators).
+  size_t runningCount() const;
   // Force-terminate a running task. JSON: {"id","killed":bool}.
   std::string kill(std::string const& id);
   // JSON array with one entry per task:
-  //   {"id","command","running","exit_code","timed_out","output_len","output_tail"}
+  //   {"id","command","running","killed","exit_code","timed_out","output_len","output_tail"}
   std::string list();
   // Called from an internal thread when a task exits on its own or times out.
   // `timedOut` distinguishes the two. `tail` holds the latest output.

@@ -410,6 +410,35 @@ std::string BackgroundRunner::status(std::string const& id) {
   return mini::dump(o);
 }
 
+std::string BackgroundRunner::peek(std::string const& id, size_t maxChars) {
+  auto t = impl_->find(id);
+  if (!t) return "{\"error\":\"unknown background task '" + id + "'\"}";
+  std::string tail;
+  {
+    std::lock_guard lk(t->m);
+    tail = joinTail(*t, maxChars);
+  }
+  mini::Value o = mini::Value::makeObject();
+  o.set("id", mini::Value::makeString(id));
+  o.set("running", mini::Value::makeBool(t->running));
+  o.set("output", mini::Value::makeString(tail));
+  return mini::dump(o);
+}
+
+size_t BackgroundRunner::runningCount() const {
+  std::vector<std::shared_ptr<Task>> tasks;
+  {
+    std::lock_guard lk(impl_->mu);
+    tasks = impl_->tasks;
+  }
+  size_t n = 0;
+  for (auto const& t : tasks) {
+    std::lock_guard lk(t->m);
+    if (t->running) n++;
+  }
+  return n;
+}
+
 std::string BackgroundRunner::kill(std::string const& id) {
   auto t = impl_->find(id);
   if (!t) return "{\"error\":\"unknown background task '" + id + "'\"}";
@@ -450,6 +479,8 @@ std::string BackgroundRunner::list() {
     o.set("id", mini::Value::makeString(t->id));
     o.set("command", mini::Value::makeString(t->command));
     o.set("running", mini::Value::makeBool(t->running));
+    o.set("killed", mini::Value::makeBool(t->killed));
+    o.set("manual_kill", mini::Value::makeBool(t->manualKill));
     o.set("exit_code", mini::Value::makeInt(t->exitCode));
     o.set("timed_out", mini::Value::makeBool(t->timedOut));
     o.set("output_len", mini::Value::makeInt((int64_t)t->output.size()));

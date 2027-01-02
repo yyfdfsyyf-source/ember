@@ -430,6 +430,27 @@ void App::renderMetrics() {
 }
 
 
+// Cheap, read-only fingerprint of background task state. Compared each idle
+// tick so the UI wakes up on its own when a task starts, emits output, or dies
+// — no UI event is delivered by the background runner.
+uint32_t App::backgroundFingerprint() const {
+  if (!tasksOpen_ && backgroundRunner().taskCount() == 0) return 0;
+  mini::Value arr = mini::parse(backgroundRunner().list());
+  uint32_t bh = 2166136261u;
+  for (auto const& e : arr.arr) {
+    for (auto const& kv : e.obj) {
+      if (kv.first != "id" && kv.first != "running" &&
+          kv.first != "killed" && kv.first != "output_len") continue;
+      std::string v = kv.second.type == mini::Value::String ? kv.second.s
+                    : kv.second.type == mini::Value::Bool
+                        ? std::string(1, '0' + (kv.second.b ? 1 : 0))
+                        : std::to_string(kv.second.i);
+      for (char ch : v) bh = (bh ^ (unsigned char)ch) * 16777619u;
+    }
+  }
+  return bh;
+}
+
 void App::render() {
   frame_++;
   tickToast();
@@ -444,7 +465,11 @@ void App::render() {
                              (settingsOpen_ << 3) | (providerOpen_ << 4) | (asking() << 5) |
                             ((uint32_t)L.inpRows << 6) | (cmdOpen_ << 9) |
                             ((uint32_t)L.home << 10) | ((uint32_t)L.compact << 11) |
-                            (metricsOpen_ << 12));
+                            (metricsOpen_ << 12) | (tasksOpen_ << 13) |
+                            (tasksDetailOpen_ << 14));
+  uint32_t const bgSig = backgroundFingerprint();
+  bgStateSig_ = bgSig;
+  sig = sig * 100003 + bgSig;
   sig = sig * 100003 + (uint32_t)cols_ * 9511 + (uint32_t)rows_;
   // The prompt metadata carries the session title, model and thinking level,
   // so a switch or /model change has to force a full repaint of those cells.
@@ -469,6 +494,12 @@ void App::render() {
   screen_.fill(screen_.bounds(), tui::Cell{});
   // Signal brand rail is drawn on every page, before any page content.
   if (!L.compact) drawSignalRail(rows_);
+
+  // ---- background task workbench (full-screen overlay) ---------------------
+  if (tasksOpen_) {
+    renderTasks();
+    return;
+  }
 
   // ---- session browser page (full-screen overlay) --------------------------
   if (sessOpen_) {
@@ -721,7 +752,15 @@ void App::render() {
       }
       if (left.empty())
         left = asking() ? std::string("Enter answer \xC2\xB7 Esc cancel") : cwdLabel();
-      left += scrollTag + usageTag;
+      // Live background-task indicator: "⚙ running/total bg", clickable.
+      std::string bgTag;
+      size_t const bgRun = backgroundRunner().runningCount();
+      size_t const bgAll = backgroundRunner().taskCount();
+      if (!L.compact && bgAll > 0) {
+        bgTag = " \xE2\x9A\xA0 " + std::to_string(bgRun) + "/" +
+                std::to_string(bgAll) + " bg";
+      }
+      left += scrollTag + usageTag + bgTag;
       int const rightW = (int)displayWidth(buildTag());
       int maxLeft = L.w - rightW - 2;
       if (maxLeft < 4) maxLeft = 4;
@@ -730,6 +769,12 @@ void App::render() {
       if (!L.compact)
         hitZones_.push_back({L.x, L.footerY, displayWidth(leftVis), 1,
                              "usage", "点击查看会话用量"});
+      if (!L.compact && !bgTag.empty() &&
+          displayWidth(left) <= maxLeft) {
+        int const bgX = L.x + displayWidth(left) - displayWidth(bgTag);
+        hitZones_.push_back({bgX, L.footerY, displayWidth(bgTag), 1,
+                             "tasks", "点击查看后台任务"});
+      }
       if (rightW + 1 < L.w) {
         screen_.putText(L.x + L.w - rightW, L.footerY, buildTag().c_str(), stDim());
         if (!L.compact)

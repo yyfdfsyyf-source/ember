@@ -68,10 +68,15 @@ int App::run() {
     bool busyWas = busy_;
     bool hadEvents = drainEvents();
     bool animating = busy_ || busyWas || pageAnimating_;
+    uint32_t const bgSig = backgroundFingerprint();
+    bool bgChanged = bgSig != bgStateSig_;
+    bgStateSig_ = bgSig;
     // forceFull_ is set by a resize: the terminal changed shape and the old
     // cells no longer describe the window, so repaint even when no event woke
     // the loop (POSIX delivers SIGWINCH, which is not an input event).
-    if (hadEvents || animating || forceFull_) {
+    // bgChanged keeps the /tasks view and footer badge live as background
+    // commands run and finish without delivering a UI event.
+    if (hadEvents || animating || forceFull_ || bgChanged) {
       render();
       lastFrame = now;
     }

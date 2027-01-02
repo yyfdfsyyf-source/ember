@@ -150,6 +150,32 @@ static void test_concurrent_start_no_deadlock() {
   agent::backgroundRunner().shutdown();
 }
 
+static void test_peek_and_count() {
+  agent::backgroundRunner().shutdown();
+  std::string r = agent::backgroundRunner().start("echo PEEK-MARKER; sleep 5", 0);
+  std::string id = getStr(r, "id");
+  CHECK(!id.empty());
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  CHECK(agent::backgroundRunner().runningCount() == 1);
+  std::string p1 = agent::backgroundRunner().peek(id);
+  std::string p2 = agent::backgroundRunner().peek(id, 100);
+  CHECK(getStr(p1, "output").find("PEEK-MARKER") != std::string::npos);
+  CHECK(getStr(p1, "output") == getStr(p2, "output"));  // read-only, repeatable
+  // status() must still see the output: peek() never advances `consumed`.
+  std::string s = agent::backgroundRunner().status(id);
+  CHECK(getStr(s, "output").find("PEEK-MARKER") != std::string::npos);
+  mini::Value l = parse(agent::backgroundRunner().list());
+  CHECK(l.type == mini::Value::Array && !l.arr.empty());
+  bool sawKilled = false;
+  for (auto const& e : l.arr)
+    if (getStr(mini::dump(e), "id") == id) sawKilled = e.get("killed") != nullptr;
+  CHECK(sawKilled);
+  agent::backgroundRunner().kill(id);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(agent::backgroundRunner().runningCount() == 0);
+  agent::backgroundRunner().shutdown();
+}
+
 int main() {
   std::fprintf(stderr, "step0: concurrent start (deadlock regression)\n");
   test_concurrent_start_no_deadlock();
@@ -163,6 +189,8 @@ int main() {
   test_unknown_and_list();
   std::fprintf(stderr, "step5: no notify on manual kill\n");
   test_no_notify_on_manual_kill();
+  std::fprintf(stderr, "step6: read-only peek and running count\n");
+  test_peek_and_count();
   agent::backgroundRunner().shutdown();
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

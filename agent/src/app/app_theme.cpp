@@ -834,6 +834,7 @@ CmdDef const kCommands[] = {
     {"metrics", "本轮 tok/s、工具调用与下一步计划", "", false},
     {"stats", "一行用量统计(写入对话)", "", false},
     {"net", "网络体检:端点连通性/延迟/错误层", "", false},
+    {"tasks", "后台任务: 查看输出 / 终止", "Ctrl+B", false},
     {"trajectory", "事件轨迹查看", "Ctrl+T", false},
     {"sessions", "会话列表", "Ctrl+O", false},
     {"save", "立即保存会话到文件", "", false},

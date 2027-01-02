@@ -28,6 +28,7 @@ namespace agent {
 using namespace app_detail;
 
 int App::currentPageId() const {
+  if (tasksOpen_) return 9;
   if (dialog_.active()) return 8;
   if (providerOpen_) return 7;
   if (settingsOpen_) return 6;
@@ -73,7 +74,7 @@ void App::applyTransitionOverlay() {
 }
 
 bool App::openPageById(int id) {
-  if (id < 0 || id > 6) return false;
+  if (id < 0 || (id > 6 && id != 9)) return false;
   if (id == 1 && busy_) {
     setStatus("request in flight; open sessions when it finishes");
     return false;
@@ -90,6 +91,7 @@ bool App::openPageById(int id) {
   settingsOpen_ = false;
   providerOpen_ = false;
   sessOpen_ = false;
+  tasksOpen_ = false;
   if (dialog_.active()) {
     dialog_.close();
     if (dialogCb_) dialogCb_(-1);
@@ -101,6 +103,7 @@ bool App::openPageById(int id) {
     case 4: metricsOpen_ = true; break;
     case 5: break;  // command palette has its own key binding
     case 6: openSettings(); break;
+    case 9: openTasks(); break;
     default: break;
   }
   forceFull_ = true;
@@ -113,7 +116,11 @@ void App::handleMouseClick(int x, int y) {
     if (x < it->x || x >= it->x + it->w || y < it->y || y >= it->y + it->h) continue;
     std::string const& action = it->action;
     if (action == "close") {
-      if (metricsOpen_) { metricsOpen_ = false; setStatus("metrics closed"); }
+      if (tasksOpen_) {
+        if (tasksDetailOpen_) { tasksDetailOpen_ = false; tasksDetailScroll_ = 0; forceFull_ = true; }
+        else { tasksOpen_ = false; forceFull_ = true; }
+      }
+      else if (metricsOpen_) { metricsOpen_ = false; setStatus("metrics closed"); }
       else if (usageOpen_) { usageOpen_ = false; setStatus("usage closed"); }
       else if (cmdOpen_) { cmdFilter_ = input_.text(); input_.setText(savedInput_); cmdOpen_ = false; }
       else if (settingsOpen_) { settingsOpen_ = false; setStatus("settings closed"); }
@@ -143,6 +150,26 @@ void App::handleMouseClick(int x, int y) {
       }
       return;
     }
+    if (action == "tasks-row") {
+      int r = tasksTable_.rowAt(y);
+      if (r >= 0) {
+        tasksTable_.setSelected(r);
+        tasksSel_ = tasksTable_.selected();
+        if (tasksDetailOpen_) showTaskDetail();
+        forceFull_ = true;
+      }
+      return;
+    }
+    if (action.rfind("tasks-hint:", 0) == 0) {
+      std::string act = action.substr(strlen("tasks-hint:"));
+      if (act == "k kill") killSelectedTask();
+      else if (act == "r refresh") { refreshTasks(); forceFull_ = true; setStatus("task list refreshed"); }
+      else if (act == "Enter output") showTaskDetail();
+      else if (act == "Esc back" && tasksDetailOpen_) { tasksDetailOpen_ = false; forceFull_ = true; }
+      else if (act == "Esc close") { tasksOpen_ = false; forceFull_ = true; }
+      return;
+    }
+    if (action == "tasks") { openTasks(); return; }
     if (action == "session-split") return;  // handled by SplitPane drag
     if (action == "metrics") { metricsOpen_ = true; forceFull_ = true; return; }
     if (action == "usage") { usageOpen_ = true; forceFull_ = true; return; }
@@ -299,6 +326,53 @@ void App::handleEvent(tui::Event const& e) {
           return;  // modal: swallow the rest
       }
     }
+    if (tasksOpen_) {
+      if (e.ch == tui::KeyEscape) {
+        if (tasksDetailOpen_) { tasksDetailOpen_ = false; tasksDetailScroll_ = 0; }
+        else tasksOpen_ = false;
+        forceFull_ = true;
+        return;
+      }
+      if (e.ch == 'r') {
+        refreshTasks();
+        forceFull_ = true;
+        setStatus("task list refreshed");
+        return;
+      }
+      if (e.ch == 'k') {
+        killSelectedTask();
+        return;
+      }
+      if (e.ch == tui::KeyEnter) {
+        if (tasksDetailOpen_) { tasksDetailOpen_ = false; forceFull_ = true; }
+        else showTaskDetail();
+        return;
+      }
+      if (e.ch == tui::KeyUp || e.ch == tui::KeyDown ||
+          e.ch == tui::KeyPageUp || e.ch == tui::KeyPageDown ||
+          e.ch == tui::KeyHome || e.ch == tui::KeyEnd) {
+        if (tasksDetailOpen_) {
+          int vis = std::max(1, rows_ - 7);
+          int step = (e.ch == tui::KeyPageUp || e.ch == tui::KeyPageDown) ? vis : 1;
+          int d = (e.ch == tui::KeyUp || e.ch == tui::KeyPageUp) ? -step : step;
+          if (e.ch == tui::KeyHome) tasksDetailScroll_ = 0;
+          else if (e.ch == tui::KeyEnd) tasksDetailScroll_ = tasksDetail_.lineCount();
+          else tasksDetailScroll_ += d;
+          int maxOff = std::max(0, tasksDetail_.lineCount() - vis);
+          tasksDetailScroll_ = std::max(0, std::min(tasksDetailScroll_, maxOff));
+        } else {
+          int step = (e.ch == tui::KeyPageUp || e.ch == tui::KeyPageDown) ? 8 : 1;
+          int d = (e.ch == tui::KeyUp || e.ch == tui::KeyPageUp) ? -step : step;
+          int n = std::max(0, (int)tasksIds_.size() - 1);
+          int next = std::max(0, std::min(tasksSel_ + d, n));
+          tasksSel_ = next;
+          tasksTable_.setSelected(next);
+        }
+        forceFull_ = true;
+        return;
+      }
+      return;  // modal: swallow other keys
+    }
     if (sessOpen_) {
       if (sessRenaming_) {
         if (e.ch == tui::KeyEscape) {
@@ -449,6 +523,10 @@ void App::handleEvent(tui::Event const& e) {
     }
     if (e.ch == tui::KeyCtrlT) {
       openTrajectory();
+      return;
+    }
+    if (e.ch == tui::KeyCtrlB) {
+      openTasks();
       return;
     }
     if (e.ch == tui::KeyCtrlO) {
@@ -645,6 +723,21 @@ void App::handleEvent(tui::Event const& e) {
   if (e.type == tui::EventType::Mouse && e.mouse.wheel != 0) {
     if (settingsOpen_) {  // wheel scrolls the field list
       settingsForm_.scroll(e.mouse.wheel > 0 ? -2 : 2);
+      return;
+    }
+    if (tasksOpen_) {
+      if (tasksDetailOpen_) {
+        int vis = std::max(1, rows_ - 7);
+        tasksDetailScroll_ += e.mouse.wheel > 0 ? -3 : 3;
+        tasksDetailScroll_ = std::max(0, std::min(tasksDetailScroll_,
+                                                  std::max(0, tasksDetail_.lineCount() - vis)));
+      } else {
+        int step = e.mouse.wheel > 0 ? -1 : 1;
+        int n = std::max(0, (int)tasksIds_.size() - 1);
+        tasksSel_ = std::max(0, std::min(tasksSel_ + step, n));
+        tasksTable_.setSelected(tasksSel_);
+      }
+      forceFull_ = true;
       return;
     }
     if (providerOpen_ || dialog_.active()) return;  // overlays own the wheel
