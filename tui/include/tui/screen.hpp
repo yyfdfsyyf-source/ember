@@ -9,6 +9,10 @@ struct Rect {
   int x, y, w, h;
   constexpr Rect() : x(0), y(0), w(0), h(0) {}
   constexpr Rect(int x_, int y_, int w_, int h_) : x(x_), y(y_), w(w_), h(h_) {}
+  constexpr bool operator==(Rect const& o) const {
+    return x == o.x && y == o.y && w == o.w && h == o.h;
+  }
+  constexpr bool operator!=(Rect const& o) const { return !(*this == o); }
 };
 
 // One terminal cell. `cont=1` marks the second column of a wide glyph.

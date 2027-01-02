@@ -32,6 +32,8 @@ add_library(tui STATIC
   tui/src/widgets.cpp
   tui/src/md.cpp
   tui/src/form.cpp
+  tui/src/layout.cpp
+  tui/src/controls.cpp
   tui/src/drawing.cpp
 )
 target_include_directories(tui PUBLIC tui/include third_party)
@@ -121,6 +123,9 @@ target_include_directories(demo PRIVATE tui/include)
 target_link_libraries(demo PRIVATE tui)
 
 add_executable(showcase examples/showcase.cpp)
+
+add_executable(controls_demo examples/controls_demo.cpp)
+target_link_libraries(controls_demo PRIVATE tui)
 target_include_directories(showcase PRIVATE tui/include)
 target_link_libraries(showcase PRIVATE tui)
 

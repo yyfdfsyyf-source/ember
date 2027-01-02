@@ -43,7 +43,7 @@ mkdir -p "$OBJ" "$OUT"
 # uia.cpp (UI Automation) and browser.cpp (Winsock CDP client) are Windows-only
 # by design; tools.cpp does not register desktop_*/browser_* elsewhere.
 COMMON=(tui/src/platform.cpp tui/src/screen.cpp tui/src/renderer.cpp tui/src/input.cpp
-        tui/src/widgets.cpp tui/src/md.cpp tui/src/form.cpp tui/src/drawing.cpp
+        tui/src/widgets.cpp tui/src/md.cpp tui/src/form.cpp tui/src/drawing.cpp tui/src/layout.cpp tui/src/controls.cpp
         agent/src/api.cpp agent/src/http.cpp agent/src/tools.cpp agent/src/background.cpp
         agent/src/context.cpp agent/src/plugins.cpp agent/src/rpc.cpp agent/src/patch.cpp
         agent/src/search.cpp

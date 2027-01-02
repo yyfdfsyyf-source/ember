@@ -7,6 +7,25 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.16.0 — TUI library: layout engine + composable controls
+
+Upgraded the dependency-free `tui` library with a layout solver and a set of
+composable widgets built on the existing `Screen`/`Style`/`Event` model:
+
+- **Layout** (`tui/layout.hpp`, `layout.cpp`): `inset`, `center`, `flex`
+  (basis + weight + soft min/max that never overflows the parent), and
+  `SplitPane` (draggable divider, Ctrl+arrow resize, `first`/`second`/`divider`).
+- **Controls** (`tui/controls.hpp`, `controls.cpp`): `ScrollView` (keyboard,
+  wheel, draggable scrollbar, follow-bottom, `ensureVisible`), `Tabs`
+  (arrow/number/mouse), `Table` (aligned UTF-8 columns, header, row selection,
+  ellipsis, scrollbar), `Toggle`/`Checkbox`/`RadioGroup`, `Toast` (auto-expiring
+  notification bar), and `FocusRing` (Tab/BackTab + spatial arrow navigation).
+- `Rect` gained `operator==`/`!=`; `tui.hpp` exports both new headers.
+- `examples/controls_demo.cpp` exercises every new control interactively;
+  `tests/test_controls.cpp` adds 110 checks. All CMake / build.ps1 /
+  build-linux.sh source lists updated. Existing Ember UI untouched (zero
+  behavior regression: 22 unit suites + pty regressions all green).
+
 ### 0.15.1 — restructure App sources by responsibility
 
 Pure structural refactor, no behavior change. `agent/src/app.cpp` (5,625 lines)

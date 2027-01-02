@@ -50,6 +50,8 @@ $tui_srcs = @(
   "tui/src/widgets.cpp",
   "tui/src/md.cpp",
   "tui/src/form.cpp",
+  "tui/src/layout.cpp",
+  "tui/src/controls.cpp",
   "tui/src/drawing.cpp"
 )
 
@@ -199,7 +201,7 @@ foreach ($t in $testSrcs) {
   }
   # platform.cpp is not optional: renderer.cpp calls platform::writeAll/flush, so
   # every test that links the renderer needs it too.
-  $libSrcs = @("tui/src/platform.cpp", "tui/src/screen.cpp", "tui/src/renderer.cpp", "tui/src/input.cpp", "tui/src/widgets.cpp", "tui/src/md.cpp", "tui/src/form.cpp", "tui/src/drawing.cpp")
+  $libSrcs = @("tui/src/platform.cpp", "tui/src/screen.cpp", "tui/src/renderer.cpp", "tui/src/input.cpp", "tui/src/widgets.cpp", "tui/src/md.cpp", "tui/src/form.cpp", "tui/src/drawing.cpp", "tui/src/layout.cpp", "tui/src/controls.cpp")
   if ($name -in @("test_inputflow")) {
     $libSrcs += $app_srcs
   }
