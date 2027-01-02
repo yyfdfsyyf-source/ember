@@ -1,6 +1,7 @@
 #include "agent/client.hpp"
 #include "agent/cache.hpp"
 #include "agent/context.hpp"
+#include "agent/loop.hpp"
 #include "agent/thinking.hpp"
 #include "agent/usage.hpp"
 #include "agent/http.hpp"
@@ -379,7 +380,20 @@ int replayCachedReply(std::string const& json, std::vector<Message>& messages,
 }  // namespace
 
 int Client::chat(std::vector<Message>& messages, ChatOptions const& opts,
-                 std::function<void(StreamEvent const&)> onEvent, BodyCache* cache) {
+                 std::function<void(StreamEvent const&)> onEvent, BodyCache* cache,
+                 bool* emittedPartial) {
+  // Track whether any visible assistant content has already been streamed.
+  // Once true, the loop must not retry this request: partial text or tool
+  // calls may already be on screen / executed downstream.
+  if (emittedPartial) {
+    auto inner = std::move(onEvent);
+    onEvent = [inner, emittedPartial](StreamEvent const& ev) {
+      if (ev.kind == StreamKind::Delta || ev.kind == StreamKind::Reasoning ||
+          ev.kind == StreamKind::ToolCall)
+        *emittedPartial = true;
+      if (inner) inner(ev);
+    };
+  }
   // Local response cache: identical request (model + opts + full history)
   // replays the stored reply without touching the network.
   std::string cacheKey;
@@ -653,17 +667,18 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
             std::function<void(StreamEvent const&)> onEvent, int maxToolLoops,
             TurnLoopPolicy policy) {
   BodyCache bodyCache;
-  int loop = 0;
-  int lengthStreak = 0;
-  int emptyStreak = 0;
-  int textOnlyStreak = 0;
-  int consecutiveCompacts = 0;
-  int toolRoundsSinceCompact = 0;
-  int allRepeatedRounds = 0;
+  TurnState st;
   bool lastStep = false;
   bool lastStepAnnounced = false;
-  std::string lastFinishReason;
+  bool escalateOutput = false;
+  std::string lastApiError;
   std::unordered_map<std::string, int> callStreak;
+
+  auto decide = [&](char const* stage, std::string const& detail) {
+    if (policy.onDecision)
+      policy.onDecision(std::string(stage) + " " + continueReasonName(st.lastReason) +
+                        " (loop=" + std::to_string(st.loop) + "): " + detail);
+  };
 
   // Non-fatal process notices are status lines, not errors: only real failures
   // should ever show in red.
@@ -675,12 +690,14 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
     if (onEvent) onEvent(ev);
   };
   auto wrappedOnEvent = [&](StreamEvent const& ev) {
-    if (ev.kind == StreamKind::Done) lastFinishReason = ev.finishReason;
+    if (ev.kind == StreamKind::Done) st.lastFinishReason = ev.finishReason;
+    if (ev.kind == StreamKind::Error) lastApiError = ev.error;
     if (onEvent) onEvent(ev);
   };
 
-  for (; ; loop++) {
-    if (maxToolLoops > 0 && loop >= maxToolLoops && !lastStepAnnounced) {
+  for (;;) {
+    st.loop++;
+    if (maxToolLoops > 0 && st.loop - 1 >= maxToolLoops && !lastStepAnnounced) {
       // One explicit final step (OpenCode's lastStep): tools are disabled, the
       // model reports state and what is left. No repeated nagging prompts.
       lastStepAnnounced = true;
@@ -690,54 +707,99 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
                           "what is left, and what to do next."});
       bodyCache.invalidate();
       note("tool loop limit " + std::to_string(maxToolLoops) + " reached: final answer step");
-    } else if (maxToolLoops > 0 && loop >= maxToolLoops + 2) {
+    } else if (maxToolLoops > 0 && st.loop - 1 >= maxToolLoops + 2) {
       break;
     }
 
-    // In-turn compaction with a rapid-refill breaker (ZCode/OpenCode): a long
-    // turn no longer overflows mid-way, and a model that immediately refills
-    // the window cannot trap us in compaction -> overflow -> compaction.
-    // The breaker only DELAYS compaction, it never disables it: past 2x budget
-    // an emergency compaction always runs, otherwise a refill-heavy turn
-    // (many large tool results) grows the window without bound and degrades
-    // every later request (observed live: 15.3k tokens on a 6k budget).
+    // Tiered context governance: clear stale tool output first (zero model
+    // calls, no summary loss), then fall back to LLM compaction only if the
+    // context is still over budget. This keeps long turns cheap and preserves
+    // unique facts that a summary could drop.
     size_t ctxNow = estimateMessagesTokens(messages);
     if (policy.compactBudgetTokens > 0 && ctxNow > policy.compactBudgetTokens) {
-      bool breaker = consecutiveCompacts >= policy.rapidRefillMax &&
-                     toolRoundsSinceCompact < policy.rapidRefillToolTurns;
-      bool emergency = ctxNow > policy.compactBudgetTokens * 2;
-      if (breaker && !emergency) {
-        note("compaction breaker: skipping in-turn compaction after " +
-             std::to_string(consecutiveCompacts) + " consecutive compactions");
-      } else {
-        if (emergency)
-          note("emergency compaction: context at " + std::to_string(ctxNow) + " tokens (" +
-               std::to_string(policy.compactBudgetTokens * 2) + " cap)");
-        bool did = compactConversation(client, messages, opts, policy.compactBudgetTokens, note);
-        consecutiveCompacts++;
-        toolRoundsSinceCompact = 0;
-        if (did) bodyCache.invalidate();
+      size_t protect = policy.pruneProtectTokens ? policy.pruneProtectTokens
+                                                 : policy.compactBudgetTokens / 2;
+      size_t freed = pruneOldToolResults(messages, protect, note);
+      if (freed > 0) {
+        bodyCache.invalidate();
+        st.advance(ContinueReason::ToolPrune);
+        decide("context", "pruned ~" + std::to_string(freed) + " tokens");
+        ctxNow = estimateMessagesTokens(messages);
+      }
+      if (ctxNow > policy.compactBudgetTokens) {
+        // In-turn compaction with a rapid-refill breaker (ZCode/OpenCode): a long
+        // turn no longer overflows mid-way, and a model that immediately refills
+        // the window cannot trap us in compaction -> overflow -> compaction.
+        // The breaker only DELAYS compaction, it never disables it: past 2x budget
+        // an emergency compaction always runs, otherwise a refill-heavy turn
+        // (many large tool results) grows the window without bound and degrades
+        // every later request (observed live: 15.3k tokens on a 6k budget).
+        bool breaker = st.consecutiveCompacts >= policy.rapidRefillMax &&
+                       st.toolRoundsSinceCompact < policy.rapidRefillToolTurns;
+        bool emergency = ctxNow > policy.compactBudgetTokens * 2;
+        if (breaker && !emergency) {
+          note("compaction breaker: skipping in-turn compaction after " +
+               std::to_string(st.consecutiveCompacts) + " consecutive compactions");
+        } else {
+          if (emergency)
+            note("emergency compaction: context at " + std::to_string(ctxNow) + " tokens (" +
+                 std::to_string(policy.compactBudgetTokens * 2) + " cap)");
+          bool did = compactConversation(client, messages, opts, policy.compactBudgetTokens, note);
+          if (did) {
+            bodyCache.invalidate();
+            st.advance(ContinueReason::Compaction);
+            decide("context", "summarized to " + std::to_string(policy.compactBudgetTokens) + " tokens");
+          }
+        }
       }
     }
 
     if (opts.prune && pruneBeforeSend(messages, true)) bodyCache.invalidate();
-    lastFinishReason.clear();
+    st.lastFinishReason.clear();
+    ChatOptions chatOpts = opts;
+    if (escalateOutput && opts.maxTokens > 0 && opts.maxTokens < 16384) {
+      chatOpts.maxTokens = std::min(opts.maxTokens * 2, 16384);
+      st.advance(ContinueReason::OutputEscalation);
+      decide("retry", "output cap raised to " + std::to_string(chatOpts.maxTokens));
+    }
+    escalateOutput = false;
+    lastApiError.clear();
     size_t beforeChat = messages.size();
-    int rc = client.chat(messages, opts, wrappedOnEvent, &bodyCache);
-    if (rc != 0 && isTransientChatError(rc)) {
-      // Transient API/network failure: back off and retry a few times before
-      // giving up on the whole turn.
+    bool emittedPartial = false;
+    int rc = client.chat(messages, chatOpts, wrappedOnEvent, &bodyCache, &emittedPartial);
+    bool quotaDenied = rc == 429 && isDeterministicQuotaError(lastApiError);
+    if (rc != 0 && isTransientChatError(rc) && !quotaDenied && !emittedPartial) {
+      // Transient API/network failure before any visible output: back off and
+      // retry. Never retry after partial stream output (would duplicate text
+      // or re-execute a tool call), and never retry deterministic quota errors.
       int attempts = 0;
       while (rc != 0 && isTransientChatError(rc) && attempts < kChatRetry.maxAttempts) {
         attempts++;
         std::this_thread::sleep_for(std::chrono::milliseconds(kChatRetry.delayMs(attempts)));
         note("网络/服务瞬时故障(rc " + std::to_string(rc) + "),重试 (" +
              std::to_string(attempts) + "/" + std::to_string(kChatRetry.maxAttempts) + ")");
-        lastFinishReason.clear();
-        rc = client.chat(messages, opts, wrappedOnEvent, &bodyCache);
+        st.advance(ContinueReason::TransientRetry);
+        decide("retry", "transient rc=" + std::to_string(rc));
+        st.lastFinishReason.clear();
+        lastApiError.clear();
+        emittedPartial = false;
+        rc = client.chat(messages, chatOpts, wrappedOnEvent, &bodyCache, &emittedPartial);
+        quotaDenied = rc == 429 && isDeterministicQuotaError(lastApiError);
+        if (rc == 0) {
+          // Recovered: a normal reply legitimately emits deltas; clear the
+          // partial-failure marker before the rest of the turn.
+          emittedPartial = false;
+          break;
+        }
+        if (quotaDenied || emittedPartial) break;
+        emittedPartial = false;
       }
     }
-    if (rc != 0) return rc;
+    if (rc != 0) {
+      if (emittedPartial)
+        note("stream ended after partial output; not retrying to avoid duplicate work");
+      return rc;
+    }
 
     bool gotAssistant = messages.size() > beforeChat && messages.back().role == "assistant";
     if (!gotAssistant || messages.back().toolCalls.empty()) {
@@ -746,26 +808,31 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       // An empty assistant reply is not appended by Client::chat, so treat the
       // absence of a new assistant message as an empty response too.
       std::string text = gotAssistant ? messages.back().content : std::string();
+      st.progress.observeAssistant(text);
       bool blank = text.find_first_not_of(" \t\r\n") == std::string::npos;
-      if (lastFinishReason == "length" && lengthStreak < policy.maxLengthContinuations) {
-        lengthStreak++;
-        emptyStreak = 0;
+      if (st.lastFinishReason == "length" && st.lengthStreak < policy.maxLengthContinuations) {
+        if (st.lengthStreak == 0 && opts.maxTokens > 0 && opts.maxTokens < 16384)
+          escalateOutput = true;
+        st.advance(ContinueReason::Length);
         messages.push_back({"user",
                             "Your last response hit the output token limit. Do not apologize or "
                             "repeat yourself. Break the remaining work into smaller pieces and continue."});
         bodyCache.invalidate();
+        decide("recover", "output length " + std::to_string(st.lengthStreak) + "/" +
+                          std::to_string(policy.maxLengthContinuations));
         note("response hit output token limit, continuing (" +
-             std::to_string(lengthStreak) + "/" + std::to_string(policy.maxLengthContinuations) + ")");
+             std::to_string(st.lengthStreak) + "/" + std::to_string(policy.maxLengthContinuations) + ")");
         continue;
       }
-      if (blank && emptyStreak < policy.maxEmptyContinuations) {
-        emptyStreak++;
-        lengthStreak = 0;
+      if (blank && st.emptyStreak < policy.maxEmptyContinuations) {
+        st.advance(ContinueReason::Empty);
         messages.push_back({"user", "Your previous response had no visible output and no tool "
                                     "call. The task is not finished yet: continue working, "
                                     "call a tool, or call finish with a short summary."});
         bodyCache.invalidate();
-        note("empty response, continuing (" + std::to_string(emptyStreak) + "/" +
+        decide("recover", "empty reply " + std::to_string(st.emptyStreak) + "/" +
+                          std::to_string(policy.maxEmptyContinuations));
+        note("empty response, continuing (" + std::to_string(st.emptyStreak) + "/" +
              std::to_string(policy.maxEmptyContinuations) + ")");
         continue;
       }
@@ -774,9 +841,9 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       // tools still terminates instead of looping forever.
       bool textOnlyCap = false;
       if (policy.requireFinishTool && !lastStep && !blank &&
-          lastFinishReason != "length" &&
-          textOnlyStreak < policy.maxTextOnlyContinuations) {
-        textOnlyStreak++;
+          st.lastFinishReason != "length" &&
+          st.textOnlyStreak < policy.maxTextOnlyContinuations) {
+        st.advance(ContinueReason::TextOnly);
         // Quote the model's own last words: on long tasks small models get
         // stuck promising an action ("let me fix parser.py") and re-emitting
         // the same explanation instead of actually issuing a tool call.
@@ -789,43 +856,45 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
           quote = quote.substr(0, cut);
         }
         std::string nudge =
-            (textOnlyStreak == 1)
+            (st.textOnlyStreak == 1)
                 ? "Your last reply was text only and contained no tool call. You wrote: \"" +
                       quote + "\"\nDo not repeat or explain it again. Issue ONE concrete tool "
                       "call now that performs the action you just described, or call finish "
                       "with an honest short summary ONLY if the entire request is complete."
-                : "You have now replied with text only " + std::to_string(textOnlyStreak) +
+                : "You have now replied with text only " + std::to_string(st.textOnlyStreak) +
                       " times in a row without any tool call. Stop explaining. Make ONE tool "
                       "call immediately: either the concrete step still pending, or finish "
                       "with an explicit INCOMPLETE report listing exactly what remains.";
         messages.push_back({"user", nudge});
         bodyCache.invalidate();
-        note("text-only reply, nudged to act (" + std::to_string(textOnlyStreak) + "/" +
+        decide("recover", "text-only " + std::to_string(st.textOnlyStreak) + "/" +
+                          std::to_string(policy.maxTextOnlyContinuations));
+        note("text-only reply, nudged to act (" + std::to_string(st.textOnlyStreak) + "/" +
              std::to_string(policy.maxTextOnlyContinuations) + ")");
         continue;
       }
       if (policy.requireFinishTool && !lastStep && !blank &&
-          lastFinishReason != "length") {
+          st.lastFinishReason != "length") {
         textOnlyCap = true;  // exhausted text-only nudges without calling finish
       }
       // Never let a provider stuck on empty replies or endless text-only
       // explanations look like a normal finish: surface the abnormal ending so
       // the caller/user can tell work is pending. Callers key off rc != 0.
       if (blank) {
-        note("turn ended early after " + std::to_string(emptyStreak + 1) +
+        decide("end", outcomeName(TurnOutcome::Incomplete));
+        note("turn ended early after " + std::to_string(st.emptyStreak + 1) +
              " consecutive empty responses; no final answer was produced");
         return -4;  // abnormal ending: no final answer was produced
       }
       if (textOnlyCap) {
-        note("turn ended early after " + std::to_string(textOnlyStreak) +
+        decide("end", outcomeName(TurnOutcome::Incomplete));
+        note("turn ended early after " + std::to_string(st.textOnlyStreak) +
              " text-only replies without a tool call or finish; no final answer was produced");
         return -4;  // abnormal ending: work is still pending
       }
+      decide("end", outcomeName(TurnOutcome::Completed));
       return 0;  // final answer received
     }
-    lengthStreak = 0;
-    emptyStreak = 0;
-    textOnlyStreak = 0;
 
     // Copy before executing: appending tool results may reallocate `messages`.
     std::vector<ToolCall> calls = messages.back().toolCalls;
@@ -833,6 +902,7 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
     std::unordered_map<std::string, int> prevStreak = callStreak;
     callStreak.clear();
     int suppressed = 0;
+    std::vector<std::string> executedResults;
     for (auto const& tc : calls) {
       // Explicit ending tool: execute it, record the result and stop the turn
       // immediately. A text-only message never ends an autonomous turn.
@@ -856,6 +926,7 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
               p && p->type == mini::Value::String && !p->s.empty())
             messages.push_back({"assistant", p->s});
         }
+        decide("end", outcomeName(TurnOutcome::Completed));
         return 0;
       }
       std::string result;
@@ -906,6 +977,7 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
           }
         }
         seenCalls.emplace(callKey, result);
+        executedResults.push_back(result);
       } else {
         result = "{\"error\":\"no executor registered\"}";
       }
@@ -944,19 +1016,56 @@ int runTurn(Client& client, std::vector<Message>& messages, ChatOptions const& o
       }
     }
     if (suppressed > 0 && suppressed == (int)calls.size()) {
-      allRepeatedRounds++;
-      if (allRepeatedRounds >= 2) {
+      st.allRepeatedRounds++;
+      if (st.allRepeatedRounds >= 2) {
+        decide("end", outcomeName(TurnOutcome::LoopStopped));
         emitError(onEvent, "repeated tool call loop");
         return -2;
       }
     } else {
-      allRepeatedRounds = 0;
+      st.allRepeatedRounds = 0;
     }
     if (!lastStep) {
-      toolRoundsSinceCompact++;
-      if (toolRoundsSinceCompact >= policy.rapidRefillToolTurns) consecutiveCompacts = 0;
+      // Progress ledger: identical-call suppression above catches exact repeats;
+      // this catches wider doom loops where arguments vary but every result
+      // normalizes to something the model has already seen.
+      bool fresh = st.progress.observeRound(executedResults);
+      if (suppressed == 0 && !executedResults.empty() && !fresh) {
+        st.noProgressRounds++;
+        decide("progress", "no new information (" + std::to_string(st.noProgressRounds) + ")");
+      } else {
+        st.noProgressRounds = 0;
+      }
+      std::string quote = st.progress.lastAssistantText;
+      if (quote.size() > 240) {
+        size_t cut = 240;
+        while (cut > 0 && (static_cast<unsigned char>(quote[cut]) & 0xC0) == 0x80) cut--;
+        quote = quote.substr(0, cut);
+      }
+      if (st.noProgressRounds == 2 && st.nudgesThisTurn == 0) {
+        st.nudgesThisTurn++;
+        messages.push_back({"user",
+                            "Two consecutive tool rounds produced no new information. You wrote: \"" +
+                                quote + "\"\nChange strategy now: try a materially different "
+                                "command, or call finish with an explicit INCOMPLETE report "
+                                "listing what is still missing."});
+        bodyCache.invalidate();
+        st.advance(ContinueReason::ProgressNudge);
+        decide("progress", "intervention issued");
+        continue;
+      }
+      if (st.noProgressRounds >= 3) {
+        decide("end", outcomeName(TurnOutcome::Incomplete));
+        note("turn ended early after " + std::to_string(st.noProgressRounds) +
+             " tool rounds with no new information; no final answer was produced");
+        return -4;
+      }
+      st.advance(ContinueReason::ToolRound);
+      st.noteToolRoundDone();
+      if (st.toolRoundsSinceCompact >= policy.rapidRefillToolTurns) st.consecutiveCompacts = 0;
     }
   }
+  decide("end", outcomeName(TurnOutcome::LoopStopped));
   emitError(onEvent, "tool loop limit reached");
   return -2;
 }

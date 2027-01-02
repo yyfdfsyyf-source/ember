@@ -7,6 +7,38 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.15.0 — full agent-loop upgrade (state machine, tiered context, safe retries)
+
+Studied the real loop implementations of Claude Agent SDK, OpenAI Codex
+(`turn.rs` + official agent-loop article) and OpenCode (`session/prompt.ts`,
+`processor.ts`, `compaction.ts`, `retry.ts`) before changing Ember's loop.
+The loop skeleton was already aligned; the gaps were all in the engineering
+state around it.
+
+- **Explicit loop state & outcome vocabulary** (`agent/include/agent/loop.hpp`):
+  `TurnState` + `ContinueReason` replace loose local counters; `TurnOutcome`
+  (`Completed / Incomplete / Cancelled / ApiError / LoopStopped`) is surfaced
+  in serve `turn_end.outcome` and the TUI error line instead of a bare `rc`.
+- **Tiered context governance**: `pruneOldToolResults()` clears bulky old tool
+  outputs (keeping a short head excerpt, protecting the recent window and the
+  original user request) with zero model calls, *before* falling back to LLM
+  compaction. Verified live on a low-budget long-output run: two prunes freed
+  ~1537 tokens with zero compaction calls.
+- **Safe retry boundary**: `Client::chat` reports `emittedPartial`; transient
+  failures after any visible delta/reasoning/tool_call are never retried
+  (avoids duplicated output and repeated tool execution). Deterministic quota
+  429 (`insufficient_quota`, billing/credit/spend limit) is no longer retried,
+  while transient rate-limit 429 is.
+- **Conservative no-progress detection**: `ProgressLedger` fingerprints tool
+  results (whitespace-normalized, digits preserved) to catch wider doom loops
+  than identical-call repetition: one strategy-change nudge quoting the
+  model's last words, then an honest `rc=-4` after 3 stateless rounds.
+- **First output-cap escalation**: on the first `finish_reason=length` with a
+  known `max_tokens`, raise it once for the next request before falling back
+  to continuation prompts.
+- Tests: `test_loop` 64/64 (new HTTP-level 429 / partial-stream / tiered-prune
+  cases), `test_loopstate` 48/48, core sweep + pty regressions all green.
+
 ### 0.14.1 — large-project loop fixes (found by real multi-module run)
 
 A real 44-minute, 545-tool-call run on spark-x2.6-4b (building a 6-module

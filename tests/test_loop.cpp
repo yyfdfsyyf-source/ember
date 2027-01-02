@@ -87,6 +87,12 @@ static void serveOnce(int cs) {
     body = g_responses.empty() ? "" : g_responses[idx];
     g_served++;
   }
+  if (body.rfind("RAW:", 0) == 0) {
+    std::string raw = body.substr(4);
+    send(cs, raw.data(), (int)raw.size(), 0);
+    close(cs);
+    return;
+  }
   bool isSse = body.rfind("data:", 0) == 0;
   std::string ctype = isSse ? "text/event-stream" : "application/json";
   std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: " + ctype + "\r\n"
@@ -98,6 +104,7 @@ static void serveOnce(int cs) {
 struct Fixture {
   int ls = -1;
   int port = 0;
+  std::atomic<bool> stop{false};
   std::thread srv;
   agent::Client client;
 
@@ -118,9 +125,9 @@ struct Fixture {
     port = ntohs(addr.sin_port);
     listen(ls, 16);
     srv = std::thread([this]() {
-      for (int i = 0; i < 32; i++) {
+      while (!stop.load()) {
         struct pollfd pf{ls, POLLIN, 0};
-        if (poll(&pf, 1, 150) <= 0) break;
+        if (poll(&pf, 1, 100) <= 0) continue;
         sockaddr_in ca{};
         socklen_t cl = sizeof(ca);
         int cs = accept(ls, (sockaddr*)&ca, &cl);
@@ -130,7 +137,7 @@ struct Fixture {
     });
     client.configure("http://127.0.0.1:" + std::to_string(port) + "/v1", "");
   }
-  ~Fixture() { srv.join(); }
+  ~Fixture() { stop.store(true); srv.join(); }
 };
 
 static int notes(std::vector<agent::StreamEvent> const& events) {
@@ -375,6 +382,80 @@ int main() {
     CHECK(notes(evs) == 3);  // 2 nudges + 1 abnormal-ending note
     CHECK(msgs.back().content == "text 3");
     CHECK(notesText(evs).find("no final answer") != std::string::npos);
+  }
+
+  // H. deterministic quota 429 must not be retried.
+  {
+    Fixture f({"RAW:HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n"
+               "Connection: close\r\n\r\n"
+               "{\"error\":{\"message\":\"You have insufficient_quota on this key\"}}"});
+    std::vector<agent::Message> msgs{{"user", "do it"}};
+    int rc = agent::runTurn(f.client, msgs, opts, nullptr, nullptr);
+    CHECK(rc == 429);
+    CHECK(g_served == 1);  // no backoff retry on a deterministic quota failure
+  }
+
+  // I. transient rate-limit 429 is retried and recovers.
+  {
+    Fixture f({"RAW:HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n"
+               "Connection: close\r\n\r\n"
+               "{\"error\":{\"message\":\"rate_limit_exceeded, slow down\"}}",
+               sseTool("finish", "{\"summary\":\"RECOVERED\",\"status\":\"done\"}")});
+    std::vector<agent::Message> msgs{{"user", "do it"}};
+    int rc = agent::runTurn(f.client, msgs, opts, nullptr, nullptr);
+    CHECK(rc == 0);
+    CHECK(g_served == 2);
+    CHECK(msgs.back().content == "RECOVERED");
+  }
+
+  // J. a stream that already emitted visible text must never be retried after
+  //    truncation (retrying would duplicate text / re-run a tool call).
+  {
+    Fixture f({"RAW:HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+               "Content-Length: 1000\r\nConnection: close\r\n\r\n"
+               "data: {\"choices\":[{\"delta\":{\"content\":\"partial answer\"}}]}\n\n"});
+    std::vector<agent::Message> msgs{{"user", "do it"}};
+    std::vector<agent::StreamEvent> evs;
+    int rc = agent::runTurn(
+        f.client, msgs, opts, nullptr,
+        [&](agent::StreamEvent const& e) { evs.push_back(e); });
+    CHECK(rc != 0);
+    CHECK(g_served == 1);  // no retry after partial output
+    CHECK(notesText(evs).find("not retrying") != std::string::npos);
+  }
+
+  // K. tiered context governance: old tool output is pruned before any LLM
+  //    compaction is requested; recent window and first user request stay whole.
+  {
+    std::string summary =
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"SUMMARY\"},"
+        "\"finish_reason\":\"stop\"}]}";
+    Fixture f({summary});
+    agent::TurnLoopPolicy pol;
+    pol.compactBudgetTokens = 900;
+    std::vector<agent::Message> msgs;
+    msgs.push_back({"user", "original request kept verbatim"});
+    for (int i = 0; i < 6; i++) {
+      msgs.push_back({"assistant", "calling tool"});
+      agent::Message t;
+      t.role = "tool";
+      t.toolCallId = "c" + std::to_string(i);
+      t.content = std::string(1200, 'a' + (char)i);
+      msgs.push_back(std::move(t));
+    }
+    std::vector<std::string> decisions;
+    pol.onDecision = [&](std::string const& d) { decisions.push_back(d); };
+    std::vector<agent::StreamEvent> evs;
+    agent::runTurn(f.client, msgs, opts, nullptr,
+                   [&](agent::StreamEvent const& e) { evs.push_back(e); }, 0, pol);
+    CHECK(!decisions.empty());
+    CHECK(decisions[0].find("tool_prune") != std::string::npos);
+    CHECK(msgs[0].content == "original request kept verbatim");
+    bool sawPruned = false;
+    for (auto const& m : msgs)
+      if (m.role == "tool" && m.content.find("[old tool output cleared:") == 0)
+        sawPruned = true;
+    CHECK(sawPruned);
   }
 
   std::printf("%d checks, %d failures\n", checks, failures);

@@ -4,6 +4,7 @@
 #include "agent/app.hpp"
 #include "agent/background.hpp"
 #include "agent/http.hpp"
+#include "agent/loop.hpp"
 #include "agent/mode.hpp"
 #include "agent/session.hpp"
 #include "agent/thinking.hpp"
@@ -94,6 +95,7 @@ void serveEmitStreamEvent(StreamEvent const& ev) {
       serveEmit([&] {
         mini::Value o = serveEvent("turn_end");
         o.set("rc", mini::Value::makeInt(ev.turnRc));
+        o.set("outcome", mini::Value::makeString(agent::outcomeName(agent::outcomeFromRc(ev.turnRc))));
         return o;
       }());
       // the usage event follows from runServe(), which can see cfg_ / messages_

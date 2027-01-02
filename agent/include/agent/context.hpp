@@ -29,6 +29,14 @@ std::string capToolResult(std::string result, size_t cap);
 // were touched.
 bool pruneBeforeSend(std::vector<Message>& messages, bool enabled);
 
+// Level-1 context governance (zero model calls): clear bulky tool outputs that
+// fall outside the most recent `protectTokens` window, keeping a short head
+// excerpt so file paths / identifiers remain visible. Never touches the system
+// prompt, the first user request, summary messages, or anything inside the
+// protected recent window. Returns the estimated number of tokens freed.
+size_t pruneOldToolResults(std::vector<Message>& messages, size_t protectTokens,
+                           std::function<void(std::string const& note)> onNote = {});
+
 // Strip conversational filler words from one text block: standalone filler
 // lines and leading filler tokens ("好的,", "嗯", "um,", "well,"...) are
 // removed, code fences (``` blocks) are preserved verbatim. Safe to apply to

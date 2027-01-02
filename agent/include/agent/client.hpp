@@ -38,8 +38,13 @@ class Client {
   // Returns 0 on success, negative on transport error, HTTP status on API error.
   // Optional `cache` avoids re-serializing the unchanged history each call
   // (see BodyCache above).
+  // `emittedPartial`, when non-null, is set true as soon as any visible
+  // assistant delta/reasoning/tool_call event has been emitted. Callers must
+  // not silently retry after that point: re-running the request could execute
+  // the same tool twice or duplicate streamed text on screen.
   int chat(std::vector<Message>& messages, ChatOptions const& opts,
-           std::function<void(StreamEvent const&)> onEvent, BodyCache* cache = nullptr);
+           std::function<void(StreamEvent const&)> onEvent, BodyCache* cache = nullptr,
+           bool* emittedPartial = nullptr);
 
   // GET {base}/models, filling `out` with the available model ids in the
   // server's order. Returns 0 on success, -1 on transport/parse error,
@@ -74,7 +79,10 @@ struct TurnLoopPolicy {
   int rapidRefillToolTurns = 3;    // min tool rounds after compaction before another is allowed
   int rapidRefillMax = 3;          // consecutive compacts before the breaker trips
   bool requireFinishTool = true;   // text-only replies are nudged to call finish
-  int maxTextOnlyContinuations = 2; // 3 text-only replies -> accept partial
+  int maxTextOnlyContinuations = 2; // 3 text-only replies -> end incomplete
+  size_t pruneProtectTokens = 0;    // 0 = half of compactBudgetTokens
+  // Optional structured decision log for traces/HUD (never changes behavior).
+  std::function<void(std::string const& decision)> onDecision;
 };
 
 // One full agent turn: chat -> execute tool calls via `executor` -> repeat

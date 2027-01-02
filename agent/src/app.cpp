@@ -1,6 +1,7 @@
 #include "agent/app.hpp"
 #include "agent/background.hpp"
 #include "agent/http.hpp"
+#include "agent/loop.hpp"
 #include "agent/metrics.hpp"
 #include "agent/mode.hpp"
 #include "agent/prompts.hpp"
@@ -2622,7 +2623,12 @@ persistSession(true);  // exit: never lose the last turn to the save throttle
         if (ev.turnRc == -3) {
           appendBlock("request cancelled", stDim(), true);
         } else if (ev.turnRc != 0) {
-          appendError("turn ended with code " + std::to_string(ev.turnRc));
+          auto outcome = agent::outcomeFromRc(ev.turnRc);
+          std::string msg = std::string("turn ") + agent::outcomeName(outcome) +
+                            " (rc=" + std::to_string(ev.turnRc) + ")";
+          if (outcome == agent::TurnOutcome::Incomplete)
+            msg += ": no final answer, work may still be pending";
+          appendError(msg);
         }
         appendTurnEndTraj(turnNum_, ev.turnRc);
         setStatus("");

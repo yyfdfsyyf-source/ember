@@ -261,6 +261,57 @@ bool pruneBeforeSend(std::vector<Message>& messages, bool enabled) {
   return changed;
 }
 
+size_t pruneOldToolResults(std::vector<Message>& messages, size_t protectTokens,
+                           std::function<void(std::string const& note)> onNote) {
+  if (messages.empty() || protectTokens == 0) return 0;
+  // Keep leading system prompt and the first user request verbatim.
+  size_t start = (messages[0].role == "system") ? 1 : 0;
+  for (size_t i = start; i < messages.size(); i++) {
+    if (messages[i].role == "user") { start = i + 1; break; }
+  }
+  if (start >= messages.size()) return 0;
+
+  // Walk backwards to find where the protected recent window begins.
+  size_t windowStart = messages.size();
+  size_t acc = 0;
+  for (size_t i = messages.size(); i > start; i--) {
+    Message const& m = messages[i - 1];
+    acc += estimateTokens(m.role) + estimateTokens(m.content) + 2;
+    windowStart = i - 1;
+    if (acc >= protectTokens) break;
+  }
+  if (windowStart <= start) return 0;
+
+  static char const* kMarker = "[old tool output cleared:";
+  size_t freed = 0;
+  size_t cleared = 0;
+  for (size_t i = start; i < windowStart; i++) {
+    Message& m = messages[i];
+    if (m.role != "tool" || m.content.size() <= 512) continue;
+    if (m.content.rfind(kMarker, 0) == 0) continue;
+    size_t before = estimateTokens(m.content);
+    size_t head = 160;
+    while (head > 0 && (unsigned char)m.content[head] >= 0x80 &&
+           ((unsigned char)m.content[head] & 0xC0) == 0x80)
+      head--;
+    std::string shortHead = m.content.substr(0, head);
+    for (char& c : shortHead)
+      if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    std::string replacement = "[old tool output cleared: " + std::to_string(m.content.size()) +
+                              " chars; head: \"" + shortHead + "...\"]";
+    size_t after = estimateTokens(replacement);
+    if (before <= after) continue;
+    m.content = std::move(replacement);
+    freed += before - after;
+    cleared++;
+  }
+  if (cleared > 0 && onNote) {
+    onNote("[loop] pruned " + std::to_string(cleared) + " old tool results (~" +
+           std::to_string(freed) + " tokens)");
+  }
+  return freed;
+}
+
 size_t estimateMessagesTokens(std::vector<Message> const& messages) {
   size_t t = 0;
   for (auto const& m : messages) {
