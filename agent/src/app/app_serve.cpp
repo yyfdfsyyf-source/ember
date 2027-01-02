@@ -10,7 +10,7 @@
 #include "agent/thinking.hpp"
 #include "agent/usage.hpp"
 #include "agent/version.hpp"
-#include "app_internal.hpp"
+#include "../app_internal.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>

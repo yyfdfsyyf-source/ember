@@ -67,12 +67,38 @@ $agent_srcs = @(
   "agent/src/plugins.cpp",
   "agent/src/rpc.cpp",
   "agent/src/app.cpp",
-  "agent/src/app_serve.cpp",
+  "agent/src/app/app_serve.cpp",
+  "agent/src/app/app_theme.cpp",
+  "agent/src/app/app_session.cpp",
+  "agent/src/app/app_subagent.cpp",
+  "agent/src/app/app_plugins.cpp",
+  "agent/src/app/app_view.cpp",
+  "agent/src/app/app_turn.cpp",
+  "agent/src/app/app_command.cpp",
+  "agent/src/app/app_input.cpp",
+  "agent/src/app/app_panels.cpp",
+  "agent/src/app/app_render.cpp",
   "agent/src/settings.cpp",
   "agent/src/trajectory.cpp",
   "agent/src/usage.cpp",
   "agent/src/cache.cpp",
   "agent/src/sse.cpp"
+)
+
+# App TUI implementation (also linked into test_inputflow, which pokes at App privates).
+$app_srcs = @(
+  "agent/src/app.cpp",
+  "agent/src/app/app_serve.cpp",
+  "agent/src/app/app_theme.cpp",
+  "agent/src/app/app_session.cpp",
+  "agent/src/app/app_subagent.cpp",
+  "agent/src/app/app_plugins.cpp",
+  "agent/src/app/app_view.cpp",
+  "agent/src/app/app_turn.cpp",
+  "agent/src/app/app_command.cpp",
+  "agent/src/app/app_input.cpp",
+  "agent/src/app/app_panels.cpp",
+  "agent/src/app/app_render.cpp"
 )
 
 $isWin = $IsWindows -or $env:OS -match "Windows"
@@ -175,7 +201,7 @@ foreach ($t in $testSrcs) {
   # every test that links the renderer needs it too.
   $libSrcs = @("tui/src/platform.cpp", "tui/src/screen.cpp", "tui/src/renderer.cpp", "tui/src/input.cpp", "tui/src/widgets.cpp", "tui/src/md.cpp", "tui/src/form.cpp", "tui/src/drawing.cpp")
   if ($name -in @("test_inputflow")) {
-    $libSrcs += @("agent/src/app.cpp", "agent/src/app_serve.cpp")
+    $libSrcs += $app_srcs
   }
   $extraLibs = @()
   if ($name -in @("test_desktop")) {

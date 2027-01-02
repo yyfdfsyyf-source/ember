@@ -73,10 +73,25 @@ endif()
 # ---------------------------------------------------------------------------
 # Agent executable
 # ---------------------------------------------------------------------------
+# App implementation is split by responsibility under agent/src/app/.
+set(APP_SOURCES
+  agent/src/app.cpp
+  agent/src/app/app_serve.cpp
+  agent/src/app/app_theme.cpp
+  agent/src/app/app_session.cpp
+  agent/src/app/app_subagent.cpp
+  agent/src/app/app_plugins.cpp
+  agent/src/app/app_view.cpp
+  agent/src/app/app_turn.cpp
+  agent/src/app/app_command.cpp
+  agent/src/app/app_input.cpp
+  agent/src/app/app_panels.cpp
+  agent/src/app/app_render.cpp
+)
+
 add_executable(agent
   agent/src/main.cpp
-  agent/src/app.cpp
-  agent/src/app_serve.cpp
+  ${APP_SOURCES}
 )
 target_compile_definitions(agent PRIVATE EMBER_VERSION=${EMBER_VERSION})
 target_include_directories(agent PRIVATE agent/include)
@@ -146,7 +161,7 @@ foreach(src ${TEST_SOURCES})
   if(name STREQUAL "test_inputflow")
     # It pokes at App's privates, so the app unit has to be linked in (it lives
     # in the agent executable, not in agent_core). Same special case as build.ps1.
-    target_sources(${name} PRIVATE agent/src/app.cpp agent/src/app_serve.cpp)
+    target_sources(${name} PRIVATE ${APP_SOURCES})
     target_compile_definitions(${name} PRIVATE EMBER_VERSION=${EMBER_VERSION})
   endif()
   target_compile_options(${name} PRIVATE ${TUI_WARNINGS})

@@ -82,8 +82,19 @@ build() { # $@ = sources to compile, then link into $OUT/$1name
   fi
 }
 
+# App TUI implementation (split by responsibility under agent/src/app/).
+APP_SRCS=(
+  agent/src/app.cpp agent/src/app/app_serve.cpp
+  agent/src/app/app_theme.cpp agent/src/app/app_session.cpp
+  agent/src/app/app_subagent.cpp agent/src/app/app_view.cpp
+  agent/src/app/app_subagent.cpp agent/src/app/app_plugins.cpp agent/src/app/app_view.cpp
+  agent/src/app/app_turn.cpp agent/src/app/app_command.cpp
+  agent/src/app/app_input.cpp agent/src/app/app_panels.cpp
+  agent/src/app/app_render.cpp
+)
+
 echo "== ember $VER =="
-build ember "${COMMON[@]}" agent/src/main.cpp agent/src/app.cpp agent/src/app_serve.cpp
+build ember "${COMMON[@]}" agent/src/main.cpp "${APP_SRCS[@]}"
 
 # Optional release staging, so the artifact is named after VERSION instead of a
 # date and both platforms share one version line. The package carries the runtime
@@ -118,7 +129,7 @@ if [ "${BUILD_TESTS:-0}" = 1 ]; then
     case "$n" in test_browser|test_desktop|test_alltools) continue;; esac
     echo "== $n =="
     extra=()
-    if [ "$n" = test_inputflow ]; then extra=(agent/src/app.cpp agent/src/app_serve.cpp); fi
+    if [ "$n" = test_inputflow ]; then extra=("${APP_SRCS[@]}"); fi
     build "$n" "${COMMON[@]}" ${extra[@]+"${extra[@]}"} "$t"
   done
 fi

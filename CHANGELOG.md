@@ -7,6 +7,29 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.15.1 — restructure App sources by responsibility
+
+Pure structural refactor, no behavior change. `agent/src/app.cpp` (5,625 lines)
+was split into thin `app.cpp` (`App::run`) plus 11 focused translation units
+under `agent/src/app/`:
+
+- `app_theme.cpp` — palettes/themes, shared internal helpers, command table
+- `app_session.cpp` — init, session persistence, ask, workspaces, session panels
+- `app_subagent.cpp` — delegation / parallel subagents
+- `app_plugins.cpp` — plugin loading and `/plugin` commands
+- `app_view.cpp` — layout tags, logo, signal rail, conversation blocks
+- `app_turn.cpp` — tool execution, mode resolution, turn worker, event drain
+- `app_command.cpp` — slash commands, help, completions, provider/model config
+- `app_input.cpp` — keyboard/mouse dispatch, page transitions, modal, palette
+- `app_panels.cpp` — settings, provider, trajectory panels
+- `app_render.cpp` — main render + sessions/usage/metrics views
+- `app_serve.cpp` — headless NDJSON protocol (moved from `agent/src/`)
+
+Shared internal symbols are declared in `agent/src/app_internal.hpp`
+(`app_detail`); all 93 `App` methods verified intact against the pre-split
+file. CMakeLists.txt, build.ps1 and build-linux.sh updated with a single
+`APP_SOURCES` / `$app_srcs` / `APP_SRCS` list. Largest unit: 918 lines (was 5,625).
+
 ### 0.15.0 — full agent-loop upgrade (state machine, tiered context, safe retries)
 
 Studied the real loop implementations of Claude Agent SDK, OpenAI Codex
