@@ -52,7 +52,7 @@ void App::notePageChange() {
 void App::applyTransitionOverlay() {
   if (!pageAnimating_) return;
   auto now = std::chrono::steady_clock::now();
-  double p = std::chrono::duration<double, std::milli>(now - pageAnimAt_).count() / 180.0;
+  double p = std::chrono::duration<double, std::milli>(now - pageAnimAt_).count() / 220.0;
   if (p >= 1.0) {
     pageAnimating_ = false;
     return;
@@ -64,8 +64,47 @@ void App::applyTransitionOverlay() {
   tui::Cell blank{};
   for (int y = reveal; y < rows_; y++)
     screen_.fill(tui::Rect(0, y, cols_, 1), blank);
+  // Brand-gradient scanline at the reveal edge + smooth top progress bar.
   if (reveal < rows_ && reveal > 0)
-    for (int x = 0; x < cols_; x++) screen_.put(x, reveal, 0x2500, stBarAccent());
+    tui::drawGradientH(screen_, tui::Rect{0, reveal, cols_, 1},
+                       {{0.0f, cAgent()}, {0.5f, cInfo()}, {1.0f, cAgent()}});
+  tui::drawProgressSmooth(screen_, tui::Rect{0, 0, cols_, 1}, (float)e,
+                          cAgent(), cBgBase());
+}
+
+bool App::openPageById(int id) {
+  if (id < 0 || id > 6) return false;
+  if (id == 1 && busy_) {
+    setStatus("request in flight; open sessions when it finishes");
+    return false;
+  }
+  // Close the active overlay with its own cleanup before switching.
+  if (cmdOpen_) {
+    cmdFilter_ = input_.text();
+    input_.setText(savedInput_);
+    cmdOpen_ = false;
+  }
+  if (trajOpen_) closeTrajectory();
+  metricsOpen_ = false;
+  usageOpen_ = false;
+  settingsOpen_ = false;
+  providerOpen_ = false;
+  sessOpen_ = false;
+  if (dialog_.active()) {
+    dialog_.close();
+    if (dialogCb_) dialogCb_(-1);
+  }
+  switch (id) {
+    case 1: sessOpen_ = true; break;
+    case 2: openTrajectory(); break;
+    case 3: usageOpen_ = true; break;
+    case 4: metricsOpen_ = true; break;
+    case 5: break;  // command palette has its own key binding
+    case 6: openSettings(); break;
+    default: break;
+  }
+  forceFull_ = true;
+  return true;
 }
 
 void App::handleMouseClick(int x, int y) {
@@ -85,6 +124,26 @@ void App::handleMouseClick(int x, int y) {
       forceFull_ = true;
       return;
     }
+    if (action.rfind("page:", 0) == 0) {
+      int id = std::atoi(action.c_str() + strlen("page:"));
+      if (id == currentPageId()) {
+        openPageById(0);
+        setStatus("back to conversation");
+      } else {
+        openPageById(id);
+      }
+      return;
+    }
+    if (action.rfind("traj-filter:", 0) == 0) {
+      int idx = std::atoi(action.c_str() + strlen("traj-filter:"));
+      if (idx >= 0 && idx < 5) {
+        trajFilter_ = (agent::TrajFilter)idx;
+        rebuildTrajList();
+        forceFull_ = true;
+      }
+      return;
+    }
+    if (action == "session-split") return;  // handled by SplitPane drag
     if (action == "metrics") { metricsOpen_ = true; forceFull_ = true; return; }
     if (action == "usage") { usageOpen_ = true; forceFull_ = true; return; }
     if (action == "settings-save") {
@@ -134,6 +193,14 @@ void App::handleEvent(tui::Event const& e) {
   if (e.type == tui::EventType::Mouse && e.mouse.wheel == 0) {
     mouseX_ = e.mouse.x;
     mouseY_ = e.mouse.y;
+    if (sessOpen_) {
+      double before = sessSplit_.ratio();
+      if (sessSplit_.handle(e)) {
+        if (sessSplit_.ratio() != before) forceFull_ = true;
+        if (e.mouse.release) mouseDown_ = false;
+        return;
+      }
+    }
     if (e.mouse.motion) {
       std::string hint;
       for (auto it = hitZones_.rbegin(); it != hitZones_.rend(); ++it)
@@ -803,7 +870,9 @@ void App::renderCommandPalette() {
   }
 
   drawModal();
-    applyTransitionOverlay();
+  if (currentPageId() == 0) drawToast();
+  drawHoverTooltip();
+  applyTransitionOverlay();
     renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();

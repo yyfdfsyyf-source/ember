@@ -32,45 +32,44 @@ void App::renderSessions() {
   if (cfg_.sessionDir.empty()) title += "  (no session dir)";
   overlayChrome(title, cfg_.sessionDir.empty() ? "" : " " + cfg_.sessionDir);
 
-  int splitX = cols_ * 2 / 5;  // list occupies the left ~40%
-  if (splitX < 24) splitX = cols_ / 2;
-  if (splitX > cols_ - 8) splitX = cols_ - 8;
-
-  // left: session list
-  tui::Rect box(1, 2, splitX - 2, rows_ - 6);
+  // Resizable split: drag the divider to trade list width for preview width.
+  tui::Rect body(1, 2, std::max(8, cols_ - 2), std::max(4, rows_ - 6));
+  sessSplit_.setBox(body);
+  tui::Rect box = sessSplit_.first();
+  tui::Rect pbox = sessSplit_.second();
   tui::Style selSt = tui::Style::plain().fg(tui::Color::rgb(20, 20, 24)).bg(cGold()).attr(tui::AttrBold, true);
   sessList_.render(screen_, box, stAssistant(), selSt);
+  sessSplit_.renderDivider(screen_, tui::Style::plain().fg(cAgent()), stBarAccent());
+  tui::Rect div = sessSplit_.divider();
+  hitZones_.push_back({div.x, div.y, std::max(1, div.w), div.h,
+                       "session-split", "拖动调整分栏宽度"});
 
-  // vertical divider
-  for (int r = 2; r < rows_ - 2; r++) screen_.put(splitX, r, 0x2502, stRule());
-
-  // right: preview of the selected session
+  // right: preview of the selected session with a scrollbar indicator
   updateSessPreview();
   if (sessVisible_.empty()) {
-    screen_.putText(splitX + 2, 3, "Select a session on the left to preview it.", stDim());
+    screen_.putText(pbox.x + 1, pbox.y + 1, "Select a session on the left to preview it.", stDim());
   } else {
-    // header + scrollable preview text
-    int const pw = std::max(10, cols_ - splitX - 3);
+    int const pw = std::max(8, pbox.w - 1);
     if (sessPreview_.width() != pw) {
       sessPreview_.setWidth(pw);
       sessPreviewScroll_ = std::max(0, sessPreview_.relayout(sessPreviewScroll_));
     }
-    tui::Rect pbox(splitX + 1, 2, cols_ - splitX - 2, rows_ - 4);
     int pc = sessPreview_.lineCount();
     int vis = pbox.h;
     int first = sessPreviewScroll_;
     if (first + vis > pc) first = std::max(0, pc - vis);
     if (first < 0) first = 0;
+    sessScrollView_.setViewport(pbox);
+    sessScrollView_.setContentHeight(pc);
+    sessScrollView_.setOffset(first);
     for (int rr = 0; rr < vis; rr++) {
       int li = first + rr;
       if (li >= pc) break;
       tui::Style st = sessPreview_.styleAt((size_t)li);
       std::string ln = sessPreview_.line((size_t)li);
-      // truncate to pane width
-      int w = pbox.w;
-      std::string out = truncCols(ln, w);
-      screen_.putText(pbox.x, pbox.y + rr, out.c_str(), st);
+      screen_.putText(pbox.x, pbox.y + rr, truncCols(ln, pw).c_str(), st);
     }
+    sessScrollView_.renderScrollbar(screen_, stRule(), stBarAccent());
   }
 
   // rename prompt line
@@ -82,9 +81,9 @@ void App::renderSessions() {
       screen_.putText(1, ry, prompt.c_str(), stPrompt());
       input_.setBox(tui::Rect(1 + pcols, ry, std::max(10, cols_ - 2 - pcols), 1));
       input_.render(screen_, "", stPrompt(), stInputText(), stCursor());
-    } else {
-      std::string note = "Enter switch  \xC2\xB7  n new  \xC2\xB7  r rename  \xC2\xB7  d delete  \xC2\xB7  Esc close";
-      screen_.putText(1, ry, note.c_str(), stDim());
+    } else if (!sessVisible_.empty()) {
+      // Footer already carries the key hints; keep this row quiet so the
+      // preview has more breathing room.
     }
   }
 
@@ -105,7 +104,9 @@ void App::renderSessions() {
 
   tui::platform::hideCursor();
   drawModal();
-    applyTransitionOverlay();
+  if (currentPageId() == 0) drawToast();
+  drawHoverTooltip();
+  applyTransitionOverlay();
     renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
@@ -195,46 +196,75 @@ void App::renderUsage() {
   center(cx2, cache < 0 ? "--" : std::to_string(cache) + "%", "缓存命中率",
          cacheSt, stHeaderDim());
 
-  // labels under the rings
+  // labels under the rings (clamped to each half so they never clip at x=0)
+  int const half = std::max(12, cols_ / 2 - 3);
   std::string costLabel = cfg_.costBudgetUsd > 0
-                              ? "  $/M in " + std::to_string(cfg_.costInPerM) +
-                                    "  \xC2\xB7  out " +
+                              ? "$/M in " + std::to_string(cfg_.costInPerM) +
+                                    " \xC2\xB7 out " +
                                     std::to_string(cfg_.costOutPerM) +
-                                    "  \xC2\xB7  budget $" +
+                                    " \xC2\xB7 budget $" +
                                     std::to_string((long long)cfg_.costBudgetUsd)
-                              : "  no budget configured";
-  screen_.putText(cx1 - displayWidth(costLabel) / 2, cy + 3, costLabel.c_str(),
-                  stDim());
+                              : "no budget configured";
+  costLabel = trimDisplay(costLabel, half);
+  screen_.putText(std::max(2, cx1 - displayWidth(costLabel) / 2), cy + 3,
+                  costLabel.c_str(), stDim());
   std::string cacheLabel =
       u.promptTokens > 0
-          ? "  " + agent::formatTokens(u.cachedTokens) + " / " +
+          ? agent::formatTokens(u.cachedTokens) + " / " +
                 agent::formatTokens(u.promptTokens) + " prompt tokens cached"
-          : "  no usage reported by the API yet";
-  screen_.putText(cx2 - displayWidth(cacheLabel) / 2, cy + 3,
+          : "no usage reported by the API yet";
+  cacheLabel = trimDisplay(cacheLabel, half);
+  screen_.putText(std::max(2, cx2 - displayWidth(cacheLabel) / 2), cy + 3,
                   cacheLabel.c_str(), stDim());
 
-  // details
+  // detail bars + aligned table
   int dy = cy + 6;
-  if (dy >= rows_ - 1) dy = 3;
-  screen_.putText(1, dy, "  session", stHeader());
-  for (int c = 1; c < cols_ - 1; c++) screen_.put(c, dy + 1, 0x2500, stRule());
-  auto putRow = [&](int y, std::string const& s, tui::Style st) {
-    std::string t = s;
-    if (displayWidth(t) > cols_ - 4) {
-      while (displayWidth(t) > cols_ - 4) t.pop_back();
-    }
-    screen_.putText(2, y, t.c_str(), st);
-  };
-  putRow(dy + 2, agent::formatUsage(u), stAssistant());
-  putRow(dy + 4,
-         "  输入 " + agent::formatTokens(u.promptTokens) + "  \xC2\xB7  输出 " +
-             agent::formatTokens(u.completionTokens) + "  \xC2\xB7  " +
-             std::to_string(u.calls) + " 次调用  \xC2\xB7  平均首 token " +
-             agent::formatDuration(u.calls > 0 ? u.firstTokenSumMs / u.calls : 0),
-         stDim());
-  putRow(dy + 5,
-         "  估算成本 " + agent::formatUsd(cost) + "  (tokens \xC3\x97 $/M, 可在 /settings 调整)",
-         stDim());
+  if (dy >= rows_ - 8) dy = 3;
+  screen_.putText(2, dy, "  session", stHeader());
+  for (int c = 2; c < cols_ - 2; c++) screen_.put(c, dy + 1, 0x2500, stRule());
+  int const barW = std::max(10, cols_ - 12);
+  screen_.putText(2, dy + 2, "cost", stHeaderDim());
+  screen_.putText(2, dy + 3, "cache", stHeaderDim());
+  if (costPct > 0.1)
+    tui::drawProgressSmooth(screen_, tui::Rect{9, dy + 2, barW, 1},
+                            (float)std::min(100.0, costPct) / 100.0f,
+                            cost >= cfg_.costBudgetUsd && cfg_.costBudgetUsd > 0
+                                ? cGold() : cAgent(),
+                            cBgBase());
+  else
+    for (int c = 9; c < 9 + barW; c++) screen_.put(c, dy + 2, 0x2500, stRule());
+  if (cache >= 0)
+    tui::drawProgressSmooth(screen_, tui::Rect{9, dy + 3, barW, 1},
+                            (float)cache / 100.0f, cGold(), cBgBase());
+
+  tui::Table::StyleSet ts;
+  ts.header = stHeader();
+  ts.row = stAssistant();
+  ts.selected = stAssistant();
+  ts.selectedBg = stCard();
+  ts.separator = stRule();
+  ts.track = stRule();
+  ts.thumb = stBarAccent();
+  usageTable_.setColumns({
+      {"指标", 16, 0.0, tui::Table::Align::Left},
+      {"数值", 0, 1.0, tui::Table::Align::Left},
+      {"说明", 0, 1.2, tui::Table::Align::Left},
+  });
+  usageTable_.setRows({
+      {"输入 / 输出", agent::formatTokens(u.promptTokens) + " / " +
+                         agent::formatTokens(u.completionTokens),
+       "共 " + std::to_string(u.calls) + " 次调用"},
+      {"缓存命中", cache < 0 ? "--" : std::to_string(cache) + "%",
+       agent::formatTokens(u.cachedTokens) + " prompt tokens cached"},
+      {"估算成本", agent::formatUsd(cost),
+       cfg_.costBudgetUsd > 0
+           ? "预算 $" + std::to_string((long long)cfg_.costBudgetUsd)
+           : "/settings 可设价格"},
+      {"平均首 token", agent::formatDuration(u.calls > 0 ? u.firstTokenSumMs / u.calls : 0),
+       "总耗时 " + agent::formatDuration(u.llmMs)},
+  });
+  int const tableH = std::max(4, rows_ - (dy + 5) - 2);
+  usageTable_.render(screen_, tui::Rect{2, dy + 5, cols_ - 4, tableH}, ts);
 
   // footer
   int fy = rows_ - 1;
@@ -242,63 +272,159 @@ void App::renderUsage() {
     std::string hints = "Esc / 点击任意处关闭  \xC2\xB7  /settings 调价格/预算";
     tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
   }
-  hitZones_.push_back({0, 0, cols_, rows_, "close", "点击关闭"});
+  hitZones_.push_back({0, 1, cols_, rows_ - 1, "close", "点击关闭"});
 
   tui::platform::hideCursor();
   drawModal();
-    applyTransitionOverlay();
+  if (currentPageId() == 0) drawToast();
+  drawHoverTooltip();
+  applyTransitionOverlay();
     renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
 }
 
+namespace {
+
+void drawKpiCard(tui::Screen& sc, tui::Rect box, std::string const& label,
+                 std::string const& value, std::string const& sub, float frac,
+                 tui::Color accent, tui::Style cardBg, tui::Style borderSt,
+                 tui::Style dim, tui::Style valueSt) {
+  if (box.w < 8 || box.h < 3) return;
+  tui::Cell bg{};
+  bg.st = cardBg;
+  sc.fill(box, bg);
+  tui::drawBorder(sc, box, tui::BorderStyle::Rounded, borderSt);
+  sc.putText(box.x + 2, box.y, trimDisplay(label, box.w - 4).c_str(), dim);
+  sc.putText(box.x + 2, box.y + 1, trimDisplay(value, box.w - 4).c_str(), valueSt);
+  if (box.h >= 4) {
+    if (!sub.empty())
+      sc.putText(box.x + 2, box.y + 2, trimDisplay(sub, box.w - 4).c_str(), dim);
+    tui::drawProgressSmooth(sc, tui::Rect{box.x + 2, box.y + 3, box.w - 4, 1},
+                            std::max(0.0f, std::min(1.0f, frac)), accent,
+                            cBgBase());
+  }
+}
+
+}  // namespace
+
 void App::renderMetrics() {
   overlayChrome(" \xE2\x9A\xA1 turn metrics", "  /metrics  \xC2\xB7  Esc or click close");
 
-  int const y0 = 4;
   double live = metrics_.liveTps();
   double avg = metrics_.avgTps();
   double peak = metrics_.peakTps();
+  int64_t const outTok = metrics_.completionTokens();
+  int64_t const allTok = outTok + metrics_.promptTokens() + metrics_.cachedTokens();
+  double const shown = metrics_.active() && live > 0 ? live : avg;
   char buf[128];
-  std::snprintf(buf, sizeof buf, "%.1f tok/s", metrics_.active() && live > 0 ? live : avg);
-  screen_.putText(3, y0, buf, stBarAccent());
-  screen_.putText(3 + displayWidth(buf) + 2, y0,
-                  ("live " + std::to_string((int)live) + "  avg " + std::to_string((int)avg) +
-                   "  peak " + std::to_string((int)peak)).c_str(),
-                  stDim());
 
-  // 20-second bar chart, one column per second (opencode-token-metrics style).
+  // KPI strip laid out with the flex solver: three equal cards, never overflowing.
+  bool const kpi = rows_ >= 20 && cols_ >= 48;
+  if (kpi) {
+    auto cards = tui::flex(tui::Rect{2, 3, cols_ - 4, 5}, tui::Dir::Row,
+                           {{0, 1.0, 16}, {0, 1.0, 16}, {0, 1.0, 16}}, 2);
+    if (cards.size() == 3) {
+      std::snprintf(buf, sizeof buf, "%.1f tok/s", shown);
+      drawKpiCard(screen_, cards[0], "本轮速度", buf,
+                  "live " + std::to_string((int)live) + "  avg " +
+                      std::to_string((int)avg) + "  peak " + std::to_string((int)peak),
+                  peak > 0 ? (float)(shown / peak) : 0.0f,
+                  cAgent(), stCard(), stRule(), stHeaderDim(), stBarAccent());
+      float const hit = metrics_.promptTokens() > 0
+                            ? (float)metrics_.cachedTokens() / metrics_.promptTokens()
+                            : 0.0f;
+      drawKpiCard(screen_, cards[1], "Token 用量", agent::formatTokens(allTok),
+                  "输出 " + agent::formatTokens(outTok) + "  输入 " +
+                      agent::formatTokens(metrics_.promptTokens()),
+                  hit, cGold(), stCard(), stRule(), stHeaderDim(),
+                  tui::Style::plain().fg(cGold()).attr(tui::AttrBold, true));
+      float const genFrac = metrics_.elapsedMs() > 0
+                                ? (float)metrics_.generationMs() / metrics_.elapsedMs()
+                                : 0.0f;
+      drawKpiCard(screen_, cards[2], "工具调用",
+                  std::to_string(metrics_.toolCalls()) + " tools",
+                  "首 token " +
+                      (metrics_.firstTokenMs() >= 0
+                           ? std::to_string(metrics_.firstTokenMs()) + " ms"
+                           : "-"),
+                  genFrac, cInfo(), stCard(), stRule(), stHeaderDim(),
+                  tui::Style::plain().fg(cInfo()).attr(tui::AttrBold, true));
+    }
+  }
+
+  // 20-second bar chart with peak scale label, below the KPI strip.
   auto vals = metrics_.sparkline(20);
   int peakBar = 1;
   for (int v : vals) peakBar = std::max(peakBar, v);
-  int const chartTop = y0 + 8;
-  int const chartH = 6;
-  int const chartW = (int)vals.size();
-  for (int i = 0; i < chartW; i++) {
+  int const titleY = kpi ? 9 : 3;
+  int const chartH = std::min(6, std::max(3, rows_ - titleY - 14));
+  int const chartTop = titleY + 1 + chartH;
+  int const barW = cols_ >= 80 ? 2 : 1;
+  screen_.putText(3, titleY, "每秒生成 token（最近 20 秒）", stHeader());
+  char pbuf[48];
+  std::snprintf(pbuf, sizeof pbuf, "peak %d", peakBar);
+  screen_.putText(cols_ - displayWidth(pbuf) - 3, titleY, pbuf, stDim());
+  for (int i = 0; i < (int)vals.size(); i++) {
     int h = (int)std::round(vals[i] * chartH / (double)peakBar);
+    int const bx = 4 + i * (barW + 1);
     for (int k = 0; k < h; k++)
-      screen_.put(4 + i, chartTop - k, 0x2588,
-                  h >= chartH - 1 ? stBarAccent() : stBarBusy());
-    if (h == 0) screen_.put(4 + i, chartTop, 0x2591, stDim());
+      for (int w = 0; w < barW; w++)
+        screen_.put(bx + w, chartTop - k, 0x2588,
+                    h >= chartH - 1 ? stBarAccent() : stBarBusy());
+    if (h == 0)
+      for (int w = 0; w < barW; w++) screen_.put(bx + w, chartTop, 0x2591, stDim());
   }
-  screen_.putText(4, chartTop + 2, "每秒生成 token（最近 20 秒）", stHeaderDim());
+  for (int c = 3; c < cols_ - 2; c++) screen_.put(c, chartTop + 1, 0x2500, stRule());
+  screen_.putText(3, chartTop + 2, "-20s", stDim());
+  screen_.putText(std::max(4, cols_ - 9), chartTop + 2, "now", stDim());
 
-  int dy = chartTop + 4;
-  std::istringstream iss(metrics_.detailText());
-  std::string line;
-  while (dy < rows_ - 2 && std::getline(iss, line))
-    screen_.putText(3, dy++, line.c_str(), stAssistant());
+  // Detail table: aligned columns, UTF-8-aware truncation.
+  int const ty = chartTop + 4;
+  tui::Table::StyleSet ts;
+  ts.header = stHeader();
+  ts.row = stAssistant();
+  ts.selected = stAssistant();
+  ts.selectedBg = stCard();
+  ts.separator = stRule();
+  ts.track = stRule();
+  ts.thumb = stBarAccent();
+  metricsTable_.setColumns({
+      {"指标", 14, 0.0, tui::Table::Align::Left},
+      {"数值", 0, 1.2, tui::Table::Align::Left},
+      {"说明", 0, 1.0, tui::Table::Align::Left},
+  });
+  metricsTable_.setRows({
+      {"速率", "live / avg / peak tok/s", "按流式增量实时统计"},
+      {"Token", "输出 / 输入 / 缓存", "不含提示词文本本身"},
+      {"工具", std::to_string(metrics_.toolCalls()) + " 次调用",
+       "首 token " + (metrics_.firstTokenMs() >= 0
+                          ? std::to_string(metrics_.firstTokenMs()) + " ms"
+                          : "-")},
+  });
+  int const tableH = std::max(3, std::min(rows_ - ty - 3, 7));
+  metricsTable_.render(screen_, tui::Rect{2, ty, cols_ - 4, tableH}, ts);
+
+  // Next-plan line kept on its own row so long plans are never clipped by a cell.
+  int py = ty + tableH;
+  if (py < rows_ - 2) {
+    screen_.putText(3, py, "下一步计划:", stHeader());
+    screen_.putText(3 + displayWidth("下一步计划:") + 1, py,
+                    trimDisplay(metrics_.nextPlan(), cols_ - 18).c_str(), stBarAccent());
+  }
 
   int fy = rows_ - 1;
   if (fy >= 0) {
     std::string hints = "Esc / 点击任意处关闭  \xC2\xB7  Ctrl+U 会话总用量";
     tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
   }
-  hitZones_.push_back({0, 0, cols_, rows_, "close", "点击关闭"});
+  hitZones_.push_back({0, 1, cols_, rows_ - 1, "close", "点击关闭"});
   tui::platform::hideCursor();
   drawModal();
-    applyTransitionOverlay();
-    renderer_.frame(out_, screen_);
+  if (currentPageId() == 0) drawToast();
+  drawHoverTooltip();
+  applyTransitionOverlay();
+  renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();
 }
@@ -306,6 +432,7 @@ void App::renderMetrics() {
 
 void App::render() {
   frame_++;
+  tickToast();
   hitZones_.clear();
   // Layout is needed for the frame signature too: home vs. session changes the
   // prompt position entirely and must trigger a clean repaint.
@@ -424,7 +551,8 @@ void App::render() {
 
     tui::platform::hideCursor();
     drawModal();
-      applyTransitionOverlay();
+    drawHoverTooltip();
+    applyTransitionOverlay();
     renderer_.frame(out_, screen_);
     tui::platform::writeAll(out_.data(), out_.size());
     tui::platform::flush();
@@ -615,7 +743,9 @@ void App::render() {
 
   tui::platform::hideCursor();
   drawModal();
-    applyTransitionOverlay();
+  if (currentPageId() == 0) drawToast();
+  drawHoverTooltip();
+  applyTransitionOverlay();
     renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();

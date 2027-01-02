@@ -276,7 +276,36 @@ static void test_toast_and_focus() {
   CHECK(s.cell(0, 10).ch == 0x256D);  // ╭ rounded corner when h >= 2
 }
 
+void test_color_quant() {
+  tui::Capabilities caps{};
+  caps.colorBits = 8;
+  tui::Renderer r(caps);
+  tui::Out out;
+  r.setStyleRaw(out, tui::Style::plain().fg(tui::Color::rgb(56, 189, 248)));
+  CHECK(out.str().find("\x1b[38;5;81m") != std::string::npos);
+  out.clear();
+  r.setStyleRaw(out, tui::Style::plain().fg(tui::Color::rgb(74, 222, 128)));
+  CHECK(out.str().find("\x1b[38;5;79m") != std::string::npos);
+  out.clear();
+  r.setStyleRaw(out, tui::Style::plain().fg(tui::Color::rgb(230, 234, 240)));
+  CHECK(out.str().find("\x1b[38;5;254m") != std::string::npos);
+}
+
+void test_progress_bar() {
+  tui::Screen s;
+  s.resize(20, 3);
+  tui::Color fill = tui::Color::rgb(74, 222, 128);
+  tui::Color track = tui::Color::rgb(24, 27, 34);
+  tui::drawProgressSmooth(s, tui::Rect{0, 0, 10, 1}, 0.5f, fill, track);
+  CHECK(s.cell(0, 0).ch == 0x2588);
+  CHECK(s.cell(0, 0).st.fgColor() == fill);  // block glyph shows the fill color
+  CHECK(s.cell(5, 0).ch == ' ');
+  CHECK(s.cell(5, 0).st.fgColor() == track);
+}
+
 int main() {
+  test_color_quant();
+  test_progress_bar();
   test_layout();
   test_split_pane();
   test_scroll_view();

@@ -150,10 +150,46 @@ void App::serveEmitUsage() {
 // through --serve without reimplementing its message text here.
 void App::setStatus(std::string const& s) {
   status_ = s;
+  if (!s.empty()) {
+    // Signal Workbench: every status message also becomes a short-lived toast
+    // so command feedback is visible even when the transcript footer is busy.
+    std::string low = app_detail::lowerAscii(s);
+    tui::Toast::Level lv = tui::Toast::Level::Info;
+    if (low.find("error") != std::string::npos ||
+        low.find("failed") != std::string::npos ||
+        low.find("invalid") != std::string::npos ||
+        s.find("\xE2\x9C\x97") != std::string::npos ||
+        s.find("失败") != std::string::npos)
+      lv = tui::Toast::Level::Error;
+    else if (low.find("warn") != std::string::npos ||
+             low.find("cancel") != std::string::npos ||
+             low.find("discard") != std::string::npos ||
+             s.find("取消") != std::string::npos)
+      lv = tui::Toast::Level::Warn;
+    else if (low.find("saved") != std::string::npos ||
+             low.find("done") != std::string::npos ||
+             low.find("complete") != std::string::npos ||
+             s.find("\xE2\x9C\x93") != std::string::npos ||
+             s.find("已保存") != std::string::npos ||
+             s.find("已应用") != std::string::npos)
+      lv = tui::Toast::Level::Success;
+    toast_.show(s, lv, 3200);
+  }
   if (!cfg_.serveMode || s.empty()) return;
   mini::Value o = serveEvent("notice");
   o.set("text", mini::Value::makeString(s));
   serveEmit(o);
+}
+
+void App::flashStatus(std::string const& msg) { setStatus(msg); }
+
+void App::tickToast() {
+  auto now = std::chrono::steady_clock::now();
+  if (lastFrameAt_.time_since_epoch().count() != 0) {
+    int dt = (int)std::chrono::duration_cast<std::chrono::milliseconds>(now - lastFrameAt_).count();
+    if (dt > 0) toast_.tick(dt);
+  }
+  lastFrameAt_ = now;
 }
 
 // Everything the shell chrome shows: which model/provider connection is live,

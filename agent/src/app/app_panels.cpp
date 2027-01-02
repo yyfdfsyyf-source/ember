@@ -213,35 +213,26 @@ void App::rebuildTrajList() {
 }
 
 void App::renderTrajectory() {
-  // header
   std::string title = " \xE2\xA7\x89 trajectory";
-  screen_.putText(0, 0, title.c_str(), stHeader());
-  if (traj_.isOpen()) {
-    screen_.putText((int)title.size(), 0, (" " + traj_.path()).c_str(), stHeaderDim());
-  }
-  tui::drawRule(screen_, 1, cols_, stRule());
+  overlayChrome(title, traj_.isOpen() ? (" " + traj_.path()) : "");
 
-  // filter row
+  // filter row: clickable tabs (1-5 keys still work)
+  std::vector<std::string> filterNames;
+  for (int i = 0; i < 5; i++)
+    filterNames.push_back(std::to_string(i + 1) + " " + agent::trajFilterName((agent::TrajFilter)i));
+  trajTabs_.setItems(filterNames);
+  trajTabs_.setSelected((int)trajFilter_);
+  tui::Style selSt = tui::Style::plain().fg(cAgent()).attr(tui::AttrBold, true);
+  trajTabs_.render(screen_, tui::Rect{1, 2, std::max(20, cols_ - 26), 1},
+                   stDim(), selSt, stRule(), stRule());
   int fx = 1;
   for (int i = 0; i < 5; i++) {
-    agent::TrajFilter f = (agent::TrajFilter)i;
-    bool active = f == trajFilter_;
-    std::string tag = std::to_string(i + 1);
-    std::string open = active ? "[" : " ";
-    std::string close = active ? "] " : "  ";
-    std::string label = agent::trajFilterName(f);
-    if (i > 0) {
-      screen_.putText(fx, 2, "  ", stDim());
-      fx += 2;
-    }
-    screen_.putText(fx, 2, open.c_str(), stDim());
-    fx += (int)open.size();
-    screen_.putText(fx, 2, tag.c_str(), active ? stBarAccent() : stDim());
-    fx += (int)tag.size();
-    screen_.putText(fx, 2, close.c_str(), stDim());
-    fx += (int)close.size();
-    screen_.putText(fx, 2, label.c_str(), active ? stBarAccent() : stDim());
-    fx += (int)label.size();
+    int cw = (int)tui::utf8Width(filterNames[i]) + 2;
+    hitZones_.push_back({fx, 2, cw, 1, "traj-filter:" + std::to_string(i),
+                         "过滤: " + agent::trajFilterName((agent::TrajFilter)i)});
+    if (i == (int)trajFilter_)
+      for (int cx = fx; cx < fx + cw; cx++) screen_.put(cx, 3, 0x2501, selSt);
+    fx += cw + 1;
   }
   // stats
   char stats[64];
@@ -249,18 +240,26 @@ void App::renderTrajectory() {
   screen_.putText(cols_ - (int)strlen(stats) - 1, 2, stats, stDim());
 
   // body
+  tui::Rect box(1, 4, cols_ - 2, rows_ - 7);
   if (trajDetail_) {
-    int const dw = std::max(10, cols_ - 2);
+    int const dw = std::max(10, box.w - 2);
     if (trajDetailText_.width() != dw) {
       trajDetailText_.setWidth(dw);
       trajDetailScroll_ = trajDetailText_.relayout(trajDetailScroll_);
     }
-    tui::Rect box(1, 3, cols_ - 2, rows_ - 6);
-    drawTextView(screen_, box, trajDetailText_, trajDetailScroll_, stAssistant());
+    tui::Cell bg{};
+    bg.st = stCard();
+    screen_.fill(box, bg);
+    tui::drawBorder(screen_, box, tui::BorderStyle::Rounded, stRule());
+    tui::Rect inner = tui::inset(box, 1, 2, 1, 2);
+    drawTextView(screen_, inner, trajDetailText_, trajDetailScroll_, stAssistant());
+    trajScroll_.setViewport(inner);
+    trajScroll_.setContentHeight(trajDetailText_.lineCount());
+    trajScroll_.setOffset(trajDetailScroll_);
+    trajScroll_.renderScrollbar(screen_, stRule(), stBarAccent());
   } else {
-    tui::Rect box(1, 3, cols_ - 2, rows_ - 6);
-    tui::Style selSt = tui::Style::plain().fg(tui::Color::rgb(20, 20, 24)).bg(cGold()).attr(tui::AttrBold, true);
-    trajList_.render(screen_, box, stAssistant(), selSt);
+    tui::Style listSel = tui::Style::plain().fg(tui::Color::rgb(20, 20, 24)).bg(cGold()).attr(tui::AttrBold, true);
+    trajList_.render(screen_, box, stAssistant(), listSel);
   }
 
   // footer
@@ -271,10 +270,13 @@ void App::renderTrajectory() {
                             : "1-5 filter  \xE2\x86\x91\xE2\x86\x93 move  Enter detail  Esc close";
     tui::drawHintBar(screen_, fy, cols_, hints, sizeTag(), stBarBase());
   }
+  hitZones_.push_back({0, 1, cols_, rows_ - 1, "close", "点击关闭"});
 
   tui::platform::hideCursor();
   drawModal();
-    applyTransitionOverlay();
+  if (currentPageId() == 0) drawToast();
+  drawHoverTooltip();
+  applyTransitionOverlay();
     renderer_.frame(out_, screen_);
   tui::platform::writeAll(out_.data(), out_.size());
   tui::platform::flush();

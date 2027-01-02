@@ -374,6 +374,8 @@ class App {
   tui::List sessList_;
   std::vector<agent::SessionInfo> sessVisible_;
   tui::TextView sessPreview_;   // split-pane preview of the selected session
+  tui::SplitPane sessSplit_{tui::Dir::Row, 0.40, 0.22, 0.72};
+  tui::ScrollView sessScrollView_;
   int sessPreviewIdx_ = -1;     // which session the preview reflects
   int sessPreviewScroll_ = 0;   // preview scroll offset
   bool sessOpen_ = false;
@@ -384,6 +386,16 @@ class App {
   bool usageOpen_ = false;  // usage overlay (rings + session summary)
   bool metricsOpen_ = false;  // per-turn metrics overlay (tok/s, tools, next plan)
   TurnMetrics metrics_;       // live per-turn metrics for the HUD
+
+  // Signal Workbench: shared navigation, notifications and data widgets.
+  tui::Tabs pageTabs_;
+  tui::Tabs trajTabs_;
+  tui::ScrollView trajScroll_;
+  tui::Table metricsTable_;
+  tui::Table usageTable_;
+  tui::Toast toast_;
+  std::chrono::steady_clock::time_point lastFrameAt_{};
+  std::string activeDrag_;      // hit-zone action currently being dragged
 
   // Mouse hit-testing: zones are registered during render, resolved on click.
   struct HitZone {
@@ -401,6 +413,12 @@ class App {
   void notePageChange();
   void applyTransitionOverlay();
   void handleMouseClick(int x, int y);
+  bool openPageById(int id);
+  bool drawPageTabs(std::string const& title);
+  void drawToast();
+  void drawHoverTooltip();
+  void tickToast();
+  void flashStatus(std::string const& msg);
   // Transient save feedback shown on the settings page's hint bar (the page
   // has no transcript status bar, so a bare Ctrl+S gave zero visible reply).
   std::string settingsFlash_;

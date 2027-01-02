@@ -157,9 +157,11 @@ void drawProgressSmooth(Screen& s, Rect r, float frac, Color fill, Color bg) {
       if (remaining >= 8.f) level = 8;
       else if (remaining > 0.f) level = (int)(remaining);
       char32_t cp = blocks[level];
-      Style st = level > 0
-        ? Style::plain().fg(pickContrastingFg(fill)).bg(fill)
-        : Style::plain().fg(pickContrastingFg(bg)).bg(bg);
+      // Block glyphs paint their foreground, so the visible bar color must be
+      // `fill` itself (the contrasting color belongs on the text over a filled
+      // cell, not on the fill glyph). Track cells use `bg` for both fg/bg.
+      Style st = level > 0 ? Style::plain().fg(fill).bg(bg)
+                           : Style::plain().fg(bg).bg(bg);
       s.put(x, y, cp, st);
     }
   }

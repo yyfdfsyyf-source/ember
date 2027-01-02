@@ -7,6 +7,39 @@ builds before 0.8.0 shipped no per-version notes.
 
 ## Unreleased
 
+### 0.17.0 — Signal Workbench: unified TUI design + palette quantization fix
+
+Applied the 0.16.0 widget library to Ember's own interface, turning separate
+full-screen pages into one navigable workbench:
+
+- **Universal page tabs**: every full-screen page shows a clickable tab strip
+  (`sessions | trajectory | usage | metrics | settings`) with the active tab
+  underlined on the header rule. Clicking a tab switches pages directly;
+  clicking the active tab returns to the conversation. Close hit zones now
+  start below the header so they no longer swallow tab clicks.
+- **Toast notifications**: `setStatus` feeds a level-aware toast (success /
+  warn / error / info) that floats over the top-right of the transcript and
+  auto-expires after 3.2s; hover tooltips show clickable control hints.
+- **Dashboard pages**: `/metrics` uses flex-laid-out KPI cards (speed, tokens,
+  tools) with meaningful progress bars, a peak-scaled 20s sparkline with time
+  axis, and an aligned detail table; `/usage` adds cost/cache progress bars
+  and a four-row detail table (clamped labels, no left-edge clipping).
+- **Sessions & trajectory**: resizable `SplitPane` divider with mouse drag
+  and a preview scrollbar; trajectory filters rendered with `Tabs` and a
+  rounded detail viewer with scrollbar.
+- **Transition polish**: brand-gradient scanline + smooth top progress bar
+  during page reveals.
+- **Renderer fixes found by visual inspection**: `Renderer::rgbTo256` and
+  `nearestAnsi16` keyed their 32768-entry memo tables with 8-bit `r()` instead
+  of 5-bit `r5()`, overflowing `uint16_t` and indexing past the array — this
+  caused arbitrary palette entries (black/white text and bars) on 256-color
+  terminals. Fixed both keys and widened the neutral-gray threshold to ±12.
+  `drawProgressSmooth` painted block glyphs with the contrasting foreground
+  instead of the fill color, turning bars black; fixed to use `fill`.
+
+`test_controls` 117/117 (added color quantization + progress bar checks),
+22 core suites + settings 20/20 + HUD/mouse 13/13 + auto mode 13/13 green.
+
 ### 0.16.0 — TUI library: layout engine + composable controls
 
 Upgraded the dependency-free `tui` library with a layout solver and a set of

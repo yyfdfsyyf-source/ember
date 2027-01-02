@@ -329,7 +329,10 @@ int nearestAnsi16(Color c) {
   static uint8_t m[32768];
   static bool const inited = (std::memset(m, 0xFF, sizeof m), true);
   (void)inited;
-  uint16_t key = (uint16_t)((c.r() << 10) | (c.g() << 5) | c.b());
+  // Color::r()/g()/b() are 8-bit; the 32768-entry cache must be keyed by
+  // 5-bit channels (r5/g5/b5), otherwise 8-bit r overflows uint16_t and
+  // indexes past the array, returning arbitrary palette entries.
+  uint16_t key = (uint16_t)((c.r5() << 10) | (c.g5() << 5) | c.b5());
   uint8_t& slot = m[key];
   if (slot == 0xFF) {
     static int const kBasic[16][3] = {
@@ -359,14 +362,17 @@ int Renderer::rgbTo256(Color c) {
   static uint8_t m[32768];
   static bool const inited = (std::memset(m, 0xFF, sizeof m), true);
   (void)inited;
-  uint16_t key = (uint16_t)((c.r() << 10) | (c.g() << 5) | c.b());
+  // Color::r()/g()/b() are 8-bit; the 32768-entry cache must be keyed by
+  // 5-bit channels (r5/g5/b5), otherwise 8-bit r overflows uint16_t and
+  // indexes past the array, returning arbitrary palette entries.
+  uint16_t key = (uint16_t)((c.r5() << 10) | (c.g5() << 5) | c.b5());
   if (m[key] == 0xFF) {
     int r = c.r(), g = c.g(), b = c.b();
     // Gray ramp approximation: if channels are close, use gray. The 24 grays
     // start at index 8 with step 10 (10*23 = 230, 232+23 = 255), so we want
     // idx = round((r - 8) / 10). All math is integer.
     int rg = r - g, gb = g - b;
-    if (rg < 8 && rg > -8 && gb < 8 && gb > -8) {
+    if (rg < 12 && rg > -12 && gb < 12 && gb > -12) {
       // idx = round((r - 8) / 10); the gray ramp runs 232..255 (step 10).
       int idx = ((r - 8) * 23 + 115) / 230;
       if (idx < 0) idx = 0;
